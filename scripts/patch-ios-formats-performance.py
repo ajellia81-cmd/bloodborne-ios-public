@@ -37,9 +37,9 @@ after = """    using Key = std::pair<const void*, u64>;
     const Key key{library, order};
     const auto hash = std::hash<const void*>{}(library);
     const u64 mixed = (hash >> 5) ^ (hash >> 13) ^ order ^ (order >> 32);
-    auto& entry = recent[(mixed ^ (mixed >> 9)) & 15u];
-    if (entry.function && entry.key == key) {
-        return entry.function;
+    auto& recent_entry = recent[(mixed ^ (mixed >> 9)) & 15u];
+    if (recent_entry.function && recent_entry.key == key) {
+        return recent_entry.function;
     }
     auto& bucket = buckets[mixed & 31u];
     std::lock_guard lock{bucket.mutex};
@@ -48,4 +48,4 @@ assert source.count(before) == 1
 assert source.count("    return made;") == 1
 shader.write_text(source.replace("#include <cstdio>", "#include <cstdio>\n#include <functional>")
                          .replace(before, after)
-                         .replace("    return made;", "    entry = {key, made};\n    return made;"))
+                         .replace("    return made;", "    recent_entry = {key, made};\n    return made;"))
