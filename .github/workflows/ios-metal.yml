@@ -46,7 +46,7 @@ jobs:
           mkdir -p output
           git init upstream-runtime
           git -C upstream-runtime remote add origin https://github.com/bloodborne-native/bloodborne-runtime.git
-          git -C upstream-runtime fetch --depth 1 origin c61d264e0e7032cd095adca56985223af973410e
+          git -C upstream-runtime fetch --depth 1 origin 9f0596350518efefcfd236d71e7b938eb3b8886f
           git -C upstream-runtime checkout --detach FETCH_HEAD
           git -C upstream-runtime submodule update --init --depth 1 bbcpu recomp third_party/LibAtrac9 gpu/third_party/imgui
           git -C upstream-runtime rev-parse HEAD | tee output/runtime-sha.txt
