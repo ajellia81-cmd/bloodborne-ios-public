@@ -196,13 +196,21 @@ public:
                 if(!state){std::filesystem::remove(path,ec);++rejected;}else{hit=true;++hits;std::filesystem::last_write_time(path,std::filesystem::file_time_type::clock::now(),ec);}
             }else if(!ec){std::filesystem::remove(path,ec);++rejected;}
         }
+        if (!state && !persist) {
+            ++misses;
+            ++fast_skipped;
+            ns_error = nil;
+            state = create(MTLPipelineOptionNone, &ns_error);
+            if (!state) error = ns_error ? ns_error.localizedDescription.UTF8String : "Metal pipeline creation failed";
+            Report();
+            return state;
+        }
         if(!state){
             {std::scoped_lock lock{queue_mutex};++building;last_creation=Clock::now();cv.notify_one();}
             ++misses;ns_error=nil;desc.binaryArchives=nil;auto compile_started=Clock::now();state=create(MTLPipelineOptionNone,&ns_error);
             auto compile_us=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-compile_started).count());
             std::scoped_lock lock{queue_mutex};--building;last_creation=Clock::now();
             if(state&&!WorthPersisting(compile_us))++fast_skipped;
-            else if(state&&!persist)++fast_skipped;
             else if(state&&Headroom()&&CanQueue(queue.size()))queue.push_back({root/(name.empty()?cache_name():name),[desc copy]});else ++dropped;
             cv.notify_one();
         }
