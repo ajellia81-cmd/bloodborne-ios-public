@@ -101,3 +101,22 @@ text = recomp.read_text()
 counter = "__atomic_add_fetch(&bbcpu_native_calls, 1, __ATOMIC_RELAXED);"
 assert text.count(counter) == 1 and "static void count_batched(" in text
 recomp.write_text(text.replace(counter, "static _Thread_local uint32_t pending_native_calls;\n    count_batched(&bbcpu_native_calls, &pending_native_calls);"))
+
+# The interpreter's native-call paths also share this diagnostic counter.
+interp = root / "interp.c"
+text = interp.read_text()
+assert text.count(counter) == 2
+declaration = 'static _Thread_local uint32_t pending_interp_native_calls;'
+text = text.replace(counter, "bbios_count_interp_native_call();")
+helper = """
+static void bbios_count_interp_native_call(void) {
+    """ + declaration + """
+    if (++pending_interp_native_calls == 4096) {
+        __atomic_add_fetch(&bbcpu_native_calls, pending_interp_native_calls, __ATOMIC_RELAXED);
+        pending_interp_native_calls = 0;
+    }
+}
+"""
+anchor = '#include "trace.h"\n'
+assert text.count(anchor) == 1
+interp.write_text(text.replace(anchor, anchor + helper))

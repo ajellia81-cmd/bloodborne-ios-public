@@ -48,28 +48,39 @@ void bb_ios_metal_commit_locked(void *buffer) {
     const BOOL sampled = (++sequence & 31u) == 0;
     const uint64_t submitted = sampled ? clock_gettime_nsec_np(CLOCK_MONOTONIC) : 0;
     [command addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-        const double duration=completed.GPUEndTime-completed.GPUStartTime;
-        if (duration>0 && completed.GPUStartTime>0)
-            atomic_fetch_add_explicit(&completed_gpu_us,(uint64_t)(duration*1e6),memory_order_relaxed);
-        if (sampled && duration>0) {
+        const double gpu_start = completed.GPUStartTime;
+        const double duration = completed.GPUEndTime - gpu_start;
+        if (duration > 0 && gpu_start > 0) {
+            atomic_fetch_add_explicit(&completed_gpu_us, (uint64_t)(duration * 1e6),
+                                      memory_order_relaxed);
+        }
+        if (sampled && duration > 0 && gpu_start > 0) {
             static pthread_mutex_t sample_lock = PTHREAD_MUTEX_INITIALIZER;
             static unsigned count;
             static double gpu_sum, gpu_max, latency_max;
-            const double gpu = 1000.0 * (completed.GPUEndTime - completed.GPUStartTime);
+            const double gpu = 1000.0 * duration;
             const double latency = (clock_gettime_nsec_np(CLOCK_MONOTONIC) - submitted) / 1e6;
+            double report_mean = 0, report_gpu_max = 0, report_latency_max = 0;
             pthread_mutex_lock(&sample_lock);
             gpu_sum += gpu;
             if (gpu > gpu_max) gpu_max = gpu;
             if (latency > latency_max) latency_max = latency;
             if (++count == 32) {
-                printf("iOS Metal sampled submissions: GPU mean %.2f ms max %.2f ms, submit-to-callback max %.2f ms (32 samples)\n", gpu_sum / count, gpu_max, latency_max);
+                report_mean = gpu_sum / count;
+                report_gpu_max = gpu_max;
+                report_latency_max = latency_max;
                 count = 0;
                 gpu_sum = gpu_max = latency_max = 0;
             }
             pthread_mutex_unlock(&sample_lock);
+            if (report_mean > 0) {
+                printf("iOS Metal sampled submissions: GPU mean %.2f ms max %.2f ms, submit-to-callback max %.2f ms (32 samples)\n",
+                       report_mean, report_gpu_max, report_latency_max);
+            }
         }
         if (completed.status == MTLCommandBufferStatusError) {
-            fprintf(stderr,"iOS Metal command failed: label=%s gpu=%.2f ms; %s\n",completed.label.UTF8String,1000.0*(completed.GPUEndTime-completed.GPUStartTime),completed.error.description.UTF8String);
+            fprintf(stderr, "iOS Metal command failed: label=%s gpu=%.2f ms; %s\n",
+                    completed.label.UTF8String, 1000.0 * duration, completed.error.description.UTF8String);
         }
     }];
     [command commit];
