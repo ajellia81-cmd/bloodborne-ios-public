@@ -24,16 +24,22 @@
 +    const auto flushed = FrameClock::now();
      BbTimeline::Note(BbTimeline::PipeTask, 5, frame->ready_tick);
  
-@@ -460,4 +467,13 @@
+@@ -460,4 +467,19 @@
          }
      }
 +    const auto ended = FrameClock::now();
++    static thread_local FrameClock::time_point last_report{};
++    static thread_local unsigned suppressed = 0;
 +    if (previous_end != FrameClock::time_point{} &&
 +        ended - previous_end >= std::chrono::milliseconds(100)) {
-+        const auto ms = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
-+        std::printf("iOS slow prepare cycle: outside %.2f image %.2f acquire %.2f encode %.2f flush %.2f pacing %.2f ms\n",
-+                    ms(entered - previous_end), ms(image_ready - entered), ms(acquired - image_ready),
-+                    ms(before_flush - acquired), ms(flushed - before_flush), ms(ended - flushed));
++        if (last_report == FrameClock::time_point{} || ended - last_report >= std::chrono::seconds(1)) {
++            last_report = ended;
++            const auto ms = [](auto span) { return std::chrono::duration<double, std::milli>(span).count(); };
++            std::printf("iOS slow prepare cycle: outside %.2f image %.2f acquire %.2f encode %.2f flush %.2f pacing %.2f ms (%u additional slow cycles since previous report)\n",
++                        ms(entered - previous_end), ms(image_ready - entered), ms(acquired - image_ready),
++                        ms(before_flush - acquired), ms(flushed - before_flush), ms(ended - flushed), suppressed);
++            suppressed = 0;
++        } else ++suppressed;
 +    }
 +    previous_end = ended;
      return frame;

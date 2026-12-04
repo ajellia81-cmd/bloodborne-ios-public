@@ -43,7 +43,7 @@ void bb_ios_gpu_end(void) {
     if (exclusive) { exclusive=0;pthread_mutex_unlock(&gate);return; }
     pthread_mutex_lock(&gate);
     assert(active_gpu);
-    if (--active_gpu==0) pthread_cond_broadcast(&foreground);
+    if (--active_gpu == 0 && bb_ios_is_background()) pthread_cond_broadcast(&foreground);
     pthread_mutex_unlock(&gate);
 }
 void bb_ios_gpu_quiesce_begin(void) {

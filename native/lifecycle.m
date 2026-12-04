@@ -105,18 +105,27 @@ void bb_ios_note_frame(void){
     const uint64_t interval=now-last_frame_ns;last_frame_ns=now;++frame_intervals;
     if(interval>frame_max_ns)frame_max_ns=interval;
     const uint64_t elapsed=now-window_ns;
-    if(elapsed>=5000000000ull){
-        static const char* names[]={"nominal","fair","serious","critical"};
-        const NSInteger thermal=NSProcessInfo.processInfo.thermalState;
-        printf("iOS game frames: %.2f FPS, average %.2f ms, maximum %.2f ms; thermal=%s lowPower=%d\n",
-            frame_intervals*1000000000.0/elapsed,elapsed/(frame_intervals*1000000.0),frame_max_ns/1000000.0,
-            thermal>=0&&thermal<4?names[thermal]:"unknown",(int)NSProcessInfo.processInfo.lowPowerModeEnabled);
-        const uint64_t gpu_us=atomic_exchange_explicit(&completed_gpu_us,0,memory_order_relaxed);
-        printf("iOS Metal completed command time per presented frame: %.2f ms (interval mean, overlaps included)\n",
-               gpu_us/(1000.0*frame_intervals));
-        memory_report("frame interval");window_ns=now;frame_max_ns=frame_intervals=0;
+    if (elapsed < 5000000000ull) {
+        pthread_mutex_unlock(&frame_stats_lock);
+        return;
     }
+    const uint64_t frames = frame_intervals;
+    const uint64_t max_interval = frame_max_ns;
+    const uint64_t gpu_us = atomic_exchange_explicit(&completed_gpu_us, 0, memory_order_relaxed);
+    window_ns = now;
+    frame_max_ns = frame_intervals = 0;
     pthread_mutex_unlock(&frame_stats_lock);
+
+    static const char* names[] = {"nominal", "fair", "serious", "critical"};
+    NSProcessInfo* info = NSProcessInfo.processInfo;
+    const NSInteger thermal = info.thermalState;
+    printf("iOS game frames: %.2f FPS, average %.2f ms, maximum %.2f ms; thermal=%s lowPower=%d\n",
+           frames * 1000000000.0 / elapsed, elapsed / (frames * 1000000.0),
+           max_interval / 1000000.0, thermal >= 0 && thermal < 4 ? names[thermal] : "unknown",
+           (int)info.lowPowerModeEnabled);
+    printf("iOS Metal completed command time per presented frame: %.2f ms (interval mean, overlaps included)\n",
+           gpu_us / (1000.0 * frames));
+    memory_report("frame interval");
 }
 
 extern void bb_ios_motor_suspend(void);
