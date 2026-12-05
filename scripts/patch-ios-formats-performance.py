@@ -13,3 +13,27 @@ for name in ("metal-single-region", "tess-state", "metal-encoder", "adaptive-tim
     subprocess.run(["git", "-C", str(runtime), "apply", "--check", str(patch)], check=True)
     subprocess.run(["git", "-C", str(runtime), "apply", str(patch)], check=True)
     print("Applied upstream backport", name, flush=True)
+
+# Reuse existing timer starts to identify long waits without tracing every call.
+scheduler = runtime / "gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp"
+source = scheduler.read_text()
+for wait, tail, label in (
+    ("recorder_idle_cv.wait(lk, [this] { return RecordingIdle(); });", "lk.unlock();", "recording workers"),
+    ("work_semaphore.Wait(tick);", "", "GPU timeline"),
+):
+    anchor = f"    {wait}\n}}"
+    assert source.count(anchor) == 1, label
+    source = source.replace(anchor, f"""    {wait}
+    {tail}
+    const auto waited = std::chrono::steady_clock::now() - timer.start;
+    if (waited >= std::chrono::milliseconds(100)) {{
+        static thread_local auto last_report = std::chrono::steady_clock::time_point{{}};
+        const auto now = timer.start + waited;
+        if (now - last_report >= std::chrono::seconds(1)) {{
+            last_report = now;
+            std::printf("iOS scheduler wait ({label}): %.2f ms\\n",
+                        std::chrono::duration<double, std::milli>(waited).count());
+        }}
+    }}
+}}""")
+scheduler.write_text(source)

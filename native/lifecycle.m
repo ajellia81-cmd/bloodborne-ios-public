@@ -157,17 +157,31 @@ static void pause_game(void) {
     bb_ios_set_background(1);
     runtime_audio_set_paused(1);
     bb_ios_gpu_quiesce_begin();
-    /* Bound the UIKit callback even if an earlier GPU fault has already stalled a queue. */
+    // Enqueue every drain marker before waiting, with one budget for all queues.
+    dispatch_group_t drain = dispatch_group_create();
+    const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC);
+    unsigned markers = 0;
+    unsigned unavailable = 0;
     for (id<MTLCommandQueue> queue in queues) {
-        dispatch_semaphore_t done=dispatch_semaphore_create(0);
-        id<MTLCommandBuffer> fence=[queue commandBuffer];
-        fence.label=@"Bloodborne background drain";
-        [fence addCompletedHandler:^(id<MTLCommandBuffer> completed) { dispatch_semaphore_signal(done); }];
+        id<MTLCommandBuffer> fence = [queue commandBuffer];
+        if (!fence) {
+            ++unavailable;
+            continue;
+        }
+        ++markers;
+        fence.label = @"Bloodborne background drain";
+        dispatch_group_enter(drain);
+        [fence addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            dispatch_group_leave(drain);
+        }];
         [fence commit];
-        if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC)))
-            fprintf(stderr,"iOS lifecycle: GPU drain exceeded 500 ms; earlier GPU work still pending\n");
     }
+    const long timed_out = dispatch_group_wait(drain, deadline);
     bb_ios_gpu_end();
+    if (timed_out || unavailable) {
+        fprintf(stderr, "iOS lifecycle: GPU drain timeout=%d markers=%u unavailable=%u (shared 500 ms budget)\n",
+                timed_out != 0, markers, unavailable);
+    }
     puts("iOS lifecycle: inactive; guest execution, audio and Metal submissions paused");
 }
 static void resume_game(void) {
