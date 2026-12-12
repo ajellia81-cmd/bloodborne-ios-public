@@ -28,3 +28,8 @@ run and warm-cache run for each branch. Compare distinct frames presented,
 frame-time percentiles and time above 33.33 ms, stalls above 100 ms, and thermal
 state. Include the first vibration event and a background/foreground round trip.
 A linked fixture does not establish runtime integration or real-device performance.
+
+The Apple job also runs the synthetic host call with and without ThinLTO and
+links both modes for iPhoneOS. The executable sizes reported by the job describe
+the fixture only. A useful runtime A/B requires the real CPU and Metal targets,
+identical settings, and paired frame-time captures on the phone.

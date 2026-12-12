@@ -31,15 +31,27 @@ jobs:
           directory="$(mktemp -d)"
           trap 'rm -rf "$directory"' EXIT
           source=tools/ios-smoke
-          xcrun --sdk macosx clang -target arm64-apple-macos15.0 -c "$source/guest-unit.ll" -o "$directory/host.o"
-          xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Iandroid-reference/cpu \
-            "$source/guest-unit-test.cpp" "$directory/host.o" -o "$directory/abi-test"
-          "$directory/abi-test"
-          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -c "$source/guest-unit.ll" -o "$directory/ios.o"
-          xcrun --sdk iphoneos clang++ -target arm64-apple-ios26.0 -std=c++17 -Iandroid-reference/cpu \
-            "$source/guest-unit-test.cpp" "$directory/ios.o" -o "$directory/ios-probe"
-          xcrun vtool -show-build "$directory/ios-probe" | tee "$directory/platform.txt"
-          grep -Eq 'platform IOS$' "$directory/platform.txt"
+          build_fixture() {
+            local variant="$1"
+            shift
+            xcrun --sdk macosx clang -target arm64-apple-macos15.0 -O2 "$@" \
+              -c "$source/guest-unit.ll" -o "$directory/host-$variant.o"
+            xcrun --sdk macosx clang++ -target arm64-apple-macos15.0 -O2 "$@" \
+              -std=c++17 -Wall -Wextra -Werror -Iandroid-reference/cpu \
+              "$source/guest-unit-test.cpp" "$directory/host-$variant.o" -o "$directory/host-$variant"
+            "$directory/host-$variant"
+            xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -O2 "$@" \
+              -c "$source/guest-unit.ll" -o "$directory/ios-$variant.o"
+            xcrun --sdk iphoneos clang++ -target arm64-apple-ios26.0 -O2 "$@" \
+              -std=c++17 -Iandroid-reference/cpu \
+              "$source/guest-unit-test.cpp" "$directory/ios-$variant.o" -o "$directory/ios-$variant"
+            xcrun vtool -show-build "$directory/ios-$variant" > "$directory/platform-$variant.txt"
+            grep -Eq 'platform IOS$' "$directory/platform-$variant.txt"
+            printf '| %s | %s |\n' "$variant" "$(stat -f %z "$directory/ios-$variant")" >> "$GITHUB_STEP_SUMMARY"
+          }
+          printf '| Link mode | iPhoneOS executable bytes |\n|---|---:|\n' >> "$GITHUB_STEP_SUMMARY"
+          build_fixture baseline
+          build_fixture thinlto -flto=thin
           xcrun --sdk iphoneos metal -c "$source/probe.metal" -o "$directory/probe.air"
           xcrun --sdk iphoneos metallib "$directory/probe.air" -o "$directory/probe.metallib"
           test -s "$directory/probe.metallib"
