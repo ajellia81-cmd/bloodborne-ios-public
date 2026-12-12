@@ -1,0 +1,45 @@
+name: Android-derived iOS synthetic probe
+on:
+  push:
+    branches: [ios-metal-experiment]
+    paths:
+      - 'tools/ios-smoke/**'
+      - '.github/workflows/android-ios-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out pinned Android CPU headers
+        uses: actions/checkout@v4
+        with:
+          repository: ducvd89/Bloodborne-Android
+          ref: 307fbf99866d3675dea9099dc9c5ce3f0406ebd1
+          path: android-reference
+          persist-credentials: false
+          sparse-checkout: cpu
+      - name: Run synthetic ARM64 unit and link for iPhoneOS
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_26.3.app
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          directory="$(mktemp -d)"
+          trap 'rm -rf "$directory"' EXIT
+          source=tools/ios-smoke
+          xcrun --sdk macosx clang -target arm64-apple-macos15.0 -c "$source/guest-unit.ll" -o "$directory/host.o"
+          xcrun --sdk macosx clang++ -std=c++17 -Wall -Wextra -Werror -Iandroid-reference/cpu \
+            "$source/guest-unit-test.cpp" "$directory/host.o" -o "$directory/abi-test"
+          "$directory/abi-test"
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -c "$source/guest-unit.ll" -o "$directory/ios.o"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios26.0 -std=c++17 -Iandroid-reference/cpu \
+            "$source/guest-unit-test.cpp" "$directory/ios.o" -o "$directory/ios-probe"
+          xcrun vtool -show-build "$directory/ios-probe" | tee "$directory/platform.txt"
+          grep -Eq 'platform IOS$' "$directory/platform.txt"
+          xcrun --sdk iphoneos metal -c "$source/probe.metal" -o "$directory/probe.air"
+          xcrun --sdk iphoneos metallib "$directory/probe.air" -o "$directory/probe.metallib"
+          test -s "$directory/probe.metallib"
