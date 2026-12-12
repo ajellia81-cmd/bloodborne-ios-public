@@ -52,6 +52,25 @@ jobs:
           printf '| Link mode | iPhoneOS executable bytes |\n|---|---:|\n' >> "$GITHUB_STEP_SUMMARY"
           build_fixture baseline
           build_fixture thinlto -flto=thin
+          for sdk in macosx iphoneos; do
+            target=arm64-apple-macos15.0
+            if [[ "$sdk" == iphoneos ]]; then target=arm64-apple-ios26.0; fi
+            xcrun --sdk "$sdk" clang -target "$target" -O2 -flto=thin -dynamiclib \
+              "$source/guest-unit.ll" -o "$directory/unit-$sdk.dylib"
+            xcrun --sdk "$sdk" clang++ -target "$target" -std=c++17 -Wall -Wextra -Werror \
+              -DPROBE_DYNAMIC -Iandroid-reference/cpu "$source/guest-unit-test.cpp" -o "$directory/loader-$sdk"
+          done
+          "$directory/loader-macosx" "$directory/unit-macosx.dylib"
+          sed 's/version = constant i32 2/version = constant i32 3/' "$source/guest-unit.ll" > "$directory/wrong-abi.ll"
+          xcrun --sdk macosx clang -target arm64-apple-macos15.0 -dynamiclib \
+            "$directory/wrong-abi.ll" -o "$directory/wrong-abi.dylib"
+          status=0
+          "$directory/loader-macosx" "$directory/wrong-abi.dylib" || status=$?
+          test "$status" -eq 2
+          for product in unit-iphoneos.dylib loader-iphoneos; do
+            xcrun vtool -show-build "$directory/$product" > "$directory/platform.txt"
+            grep -Eq 'platform IOS$' "$directory/platform.txt"
+          done
           xcrun --sdk iphoneos metal -c "$source/probe.metal" -o "$directory/probe.air"
           xcrun --sdk iphoneos metallib "$directory/probe.air" -o "$directory/probe.metallib"
           test -s "$directory/probe.metallib"

@@ -33,3 +33,7 @@ The Apple job also runs the synthetic host call with and without ThinLTO and
 links both modes for iPhoneOS. The executable sizes reported by the job describe
 the fixture only. A useful runtime A/B requires the real CPU and Metal targets,
 identical settings, and paired frame-time captures on the phone.
+
+The probe also loads a standalone fixture dylib on ARM64 macOS, tests that an
+ABI mismatch is rejected, and links both the dylib and loader for iPhoneOS.
+Running a bundled, appropriately signed dylib on an iPhone is a separate check.
