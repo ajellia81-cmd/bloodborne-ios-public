@@ -74,3 +74,37 @@ jobs:
           xcrun --sdk iphoneos metal -c "$source/probe.metal" -o "$directory/probe.air"
           xcrun --sdk iphoneos metallib "$directory/probe.air" -o "$directory/probe.metallib"
           test -s "$directory/probe.metallib"
+          app="$directory/Payload/AOTProbe.app"
+          mkdir -p "$app/Frameworks" encrypted-delivery
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -O2 -flto=thin -dynamiclib \
+            -Wl,-no_adhoc_codesign -Wl,-install_name,@rpath/Unit.dylib \
+            "$source/guest-unit.ll" -o "$app/Frameworks/Unit.dylib"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios26.0 -std=c++17 \
+            -DPROBE_DYNAMIC -Dmain=run_aot_probe -Iandroid-reference/cpu \
+            -c "$source/guest-unit-test.cpp" -o "$directory/device-loader.o"
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios26.0 -std=c++17 -fobjc-arc \
+            -Wl,-no_adhoc_codesign -framework UIKit -framework Metal \
+            tools/ios-device-probe/device-main.mm "$directory/device-loader.o" -o "$app/AOTProbe"
+          cp "$directory/probe.metallib" "$app/"
+          /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string AOTProbe' \
+            -c 'Add :CFBundleIdentifier string org.bbport.aotprobe' \
+            -c 'Add :CFBundleDisplayName string AOT Probe' \
+            -c 'Add :CFBundlePackageType string APPL' -c 'Add :CFBundleVersion string 1' \
+            -c 'Add :CFBundleShortVersionString string 1.0' \
+            -c 'Add :MinimumOSVersion string 26.0' -c 'Add :LSRequiresIPhoneOS bool true' \
+            -c 'Add :UIDeviceFamily array' -c 'Add :UIDeviceFamily:0 integer 1' \
+            -c 'Add :UILaunchScreen dict' "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          for product in "$app/AOTProbe" "$app/Frameworks/Unit.dylib"; do
+            xcrun vtool -show-build "$product" | grep -Eq 'platform IOS$'
+          done
+          (cd "$directory" && zip -qr AOTProbe-unsigned.ipa Payload)
+          shasum -a 256 "$directory/AOTProbe-unsigned.ipa"
+          /usr/bin/openssl smime -encrypt -binary -aes256 -outform DER \
+            -in "$directory/AOTProbe-unsigned.ipa" -out encrypted-delivery/AOTProbe-unsigned.ipa.p7m \
+            tools/ios-device-probe/delivery-recipient.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-ios-probe-ipa
+          path: encrypted-delivery/AOTProbe-unsigned.ipa.p7m
+          if-no-files-found: error
