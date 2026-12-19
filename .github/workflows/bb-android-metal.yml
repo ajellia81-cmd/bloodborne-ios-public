@@ -1,0 +1,121 @@
+name: BB Android Metal integration
+on:
+  push:
+    branches: [ios-metal-experiment]
+    paths: ['.github/workflows/bb-android-metal.yml','tools/android-runtime/**']
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch runtime and game-free submodules
+        id: runtime_pin
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          git init upstream-runtime
+          git -C upstream-runtime remote add origin https://github.com/bloodborne-native/bloodborne-runtime.git
+          git -C upstream-runtime fetch --depth 1 origin 9f0596350518efefcfd236d71e7b938eb3b8886f
+          git -C upstream-runtime checkout --detach FETCH_HEAD
+          git -C upstream-runtime submodule update --init --depth 1 bbcpu recomp third_party/LibAtrac9 gpu/third_party/imgui
+          git -C upstream-runtime rev-parse HEAD | tee output/runtime-sha.txt
+          echo "sha=$(git -C upstream-runtime rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Normalize immutable upstream source timestamps
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import os
+          for p in Path('upstream-runtime').rglob('*'):
+              if p.is_file() and not p.is_symlink() and not any(x in p.parts for x in ('.git','deps','out')):
+                  os.utime(p,(946684800,946684800))
+          PYCODE
+      - name: Apply iOS touch and menu fixes
+        run: |
+          python3 scripts/patch-ios-touch-menu.py
+          python3 scripts/patch-ios-lifecycle.py
+          python3 scripts/patch-ios-streaming.py
+          python3 scripts/patch-ios-pso-cache.py
+          python3 scripts/patch-ios-observers.py
+          python3 scripts/patch-ios-formats-performance.py
+          clang++ -std=c++20 -Wall -Wextra -Werror -Inative tests/tess_inputs.cpp -o output/tess-inputs-test
+          output/tess-inputs-test
+          clang -std=c11 -Wall -Wextra -Werror -Itests/haptic_mock -Inative native/haptics.c tests/haptics_warmup.c -o output/haptics-test
+          output/haptics-test
+          clang++ -std=c++20 -Wall -Wextra -Werror -pthread -Inative tests/pso_cache_policy.cpp -o output/pso-cache-test
+          output/pso-cache-test
+          clang -std=c11 -Wall -Wextra -Werror -pthread -Inative native/lifecycle.c tests/lifecycle_gate.c -o output/lifecycle-test
+          output/lifecycle-test
+          clang -std=c11 -Wall -Wextra -Werror -pthread -Inative native/lifecycle.c tests/lifecycle_parallel.c -o output/lifecycle-parallel-test
+          output/lifecycle-parallel-test
+          clang -std=c11 -Wall -Wextra -Werror -pthread -Inative native/locale.c tests/locale_selection.c -o output/locale-test
+          output/locale-test
+      - name: Install host shader tools
+        run: |
+          brew install glslang spirv-tools pkgconf nasm bash
+          clang++ -std=c++20 -Wall -Wextra -Werror -Inative tests/tess_inputs_transform.cpp -o output/tess-transform
+          spirv-as --target-env vulkan1.1 tests/tess_patch.spvasm -o output/tess-original.spv
+          spirv-val --target-env vulkan1.1 output/tess-original.spv
+          output/tess-transform output/tess-original.spv output/tess-transformed.spv
+          spirv-val --target-env vulkan1.1 output/tess-transformed.spv
+      - name: Fetch pinned iOS dependency sources
+        run: python3 scripts/fetch-ios-deps.py
+      - name: Build upstream iOS dependency libraries
+        run: |
+          set -euo pipefail
+          bash upstream-runtime/scripts/ios/build-deps.sh 2>&1 | tee output/deps-build.log
+      - name: Check real GPU descriptor format handling
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror -DFMT_HEADER_ONLY -Iupstream-runtime/gpu/shim -Iupstream-runtime/gpu/shadps4 -Iupstream-runtime/deps/ios-arm64/include tests/gpu_formats.cpp -o output/gpu-formats-test
+          output/gpu-formats-test
+      - name: Check native display profile behavior
+        run: |
+          set -euo pipefail
+          xcrun --sdk macosx clang -std=gnu11 -Wall -Wextra -Werror -Iupstream-runtime/deps/ios-arm64/include native/display.c tests/display_profile.c -o output/display-profile-test
+          output/display-profile-test | tee output/display-profile-test.txt
+      - name: Build actual iOS Metal GPU library
+        run: |
+          set -euo pipefail
+          bash upstream-runtime/scripts/ios/build-gpu.sh 2>&1 | tee output/gpu-build.log
+      - uses: actions/checkout@v4
+        with:
+          repository: ducvd89/Bloodborne-Android
+          ref: 307fbf99866d3675dea9099dc9c5ce3f0406ebd1
+          path: reference
+          persist-credentials: false
+          sparse-checkout: |
+            cpu
+            src
+      - name: Compile Darwin CPU
+        working-directory: reference
+        run: |
+          set -euo pipefail
+          python3 ../tools/ios-darwin/adapt.py
+          xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0 -O2 -std=c++20 -fno-strict-aliasing -Icpu -Isrc -dynamiclib -install_name @rpath/libbbcpu.dylib cpu/guest_cpu_aot.cpp cpu/guest_cpu_native.cpp cpu/host_call_arm64.S -o ../output/libbbcpu.dylib
+      - name: Build actual runtime without GPU stubs
+        run: |
+          set -euo pipefail
+          python3 scripts/patch-ios-memory-budget.py
+          python3 scripts/patch-interpreter-diagnostics.py
+          python3 scripts/patch-ios-locale.py
+          python3 tools/android-runtime/prepare.py
+          "$(brew --prefix)/bin/bash" upstream-runtime/scripts/ios/build-core.sh 2>&1 | tee output/core-build.log
+          cp upstream-runtime/out/ios/libbbios.a output/
+          cp upstream-runtime/out/ios/gpu/libbbgpu.a output/
+      - name: Package full native runtime unsigned IPA
+        run: |
+          set -euo pipefail
+          bash scripts/package-native.sh 2>&1 | tee output/package-build.log
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes256 -in output/Bloodborne-iOS-experimental-unsigned.ipa -outform DER -out output/runtime.cms tools/ios-device-probe/delivery-recipient.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-runtime
+          path: |
+            output/runtime.cms
+            output/libbbcpu.dylib
+          retention-days: 1
