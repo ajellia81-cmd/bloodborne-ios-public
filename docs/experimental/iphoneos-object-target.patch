@@ -1,0 +1,24 @@
+--- a/src/codegen.cpp
++++ b/src/codegen.cpp
+@@ -40,9 +40,20 @@
+   });
+ }
+ 
+-static Triple tripleOf(const TargetSpec& t) { return Triple(t.aarch64 ? "aarch64-unknown-linux-android30" : "x86_64-unknown-linux-gnu"); }
++static Triple tripleOf(const TargetSpec& t) {
++#ifdef BBR_IPHONEOS_OBJECTS
++  if (t.aarch64) return Triple("arm64-apple-ios16.0");
++#endif
++  return Triple(t.aarch64 ? "aarch64-unknown-linux-android30" : "x86_64-unknown-linux-gnu");
++}
+ 
+ std::unique_ptr<TargetMachine> makeTargetMachine(const TargetSpec& t, bool jit) {
++#ifdef BBR_IPHONEOS_OBJECTS
++  if (t.aarch64 && jit) {
++    bbrError("iPhoneOS requires ahead-of-time compilation");
++    return nullptr;
++  }
++#endif
+   initLlvmTargets();
+   Triple tr = tripleOf(t);
+   std::string err;
