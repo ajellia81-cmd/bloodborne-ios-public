@@ -38,3 +38,34 @@ s=replace(s,'            char name[32] = "?", path','            std::fprintf(st
 p.write_text(s)
 p=Path('cpu/host_call_arm64.S')
 p.write_text('\n'.join(x.replace('bbcpu_host_call','_bbcpu_host_call') for x in p.read_text().splitlines() if not x.strip().startswith(('.type','.size','.section'))) + '\n')
+
+# Preserve the complete SysV register arguments for Metal/HLE callbacks.
+p=Path('cpu/guest_cpu_aot.cpp')
+s=p.read_text().replace('mach_vm_size_t copied','vm_size_t copied')
+sig='uint64_t guest_cpu_call_floats(uintptr_t fn, unsigned count, const uint64_t* args, unsigned nfloats, const float* floats)'
+assert s.count(sig+' {')==1
+s=s.replace(sig+' {','''static uint64_t CallRegisters(uintptr_t fn, unsigned count, const uint64_t* args, unsigned nfloats, const float* floats,
+        const uint8_t (*vectors)[16], uint64_t* out, uint8_t (*resultVectors)[16]) {''')
+s=s.replace('std::memcpy(s.xmm.sse.data[i], &floats[i], sizeof(float));','''if (vectors) std::memcpy(s.xmm.sse.data[i], vectors[i], 16);
+        else std::memcpy(s.xmm.sse.data[i], &floats[i], sizeof(float));''')
+s=s.replace('    const uint64_t result = s.gregs[RAX];','''    const uint64_t result = s.gregs[RAX];
+    if (out) { out[0] = result; out[1] = s.gregs[RDX]; }
+    if (resultVectors) std::memcpy(resultVectors, s.xmm.sse.data, 32);''')
+s=s.replace('void guest_cpu_thread_stack(void* top, size_t) {',sig+''' {
+    return CallRegisters(fn,count,args,nfloats,floats,nullptr,nullptr,nullptr);
+}
+extern "C" void bbcpu_call_full(uintptr_t fn, const uint64_t gpr[6], const uint8_t xmm[8][16],
+                                uint64_t out_gpr[2], uint8_t out_xmm[2][16]) {
+    const uint64_t zeros[6] = {};
+    CallRegisters(fn,6,gpr ? gpr : zeros,xmm ? 8 : 0,nullptr,xmm,out_gpr,out_xmm);
+}
+extern "C" uint64_t bbcpu_call(uintptr_t fn, int count, const uint64_t* args) {
+    if (count < 0 || count > 6) std::abort();
+    return guest_cpu_call(fn,unsigned(count),args);
+}
+extern "C" void bbcpu_set_thread_pointer(uintptr_t tcb) {
+    guest_cpu_set_gs(reinterpret_cast<void*>(tcb));
+}
+void guest_cpu_thread_stack(void* top, size_t) {''')
+p.write_text(s)
+
