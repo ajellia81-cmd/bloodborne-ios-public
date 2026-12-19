@@ -1,0 +1,42 @@
+name: Darwin CPU engine
+on:
+  push:
+    branches: [ios-metal-experiment]
+    paths: ['.github/workflows/ios-darwin-engine.yml', 'tools/ios-darwin/**']
+permissions:
+  contents: read
+jobs:
+  engine:
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ducvd89/Bloodborne-Android
+          ref: 307fbf99866d3675dea9099dc9c5ce3f0406ebd1
+          path: reference
+          persist-credentials: false
+          sparse-checkout: |
+            cpu
+            src
+      - name: Compile Darwin CPU and link iPhoneOS ARM64
+        working-directory: reference
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          python3 ../tools/ios-darwin/adapt.py
+          xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0 -O2 -std=c++20 -fno-strict-aliasing -Icpu -Isrc -dynamiclib -install_name @rpath/libbbcpu.dylib cpu/guest_cpu_aot.cpp cpu/guest_cpu_native.cpp cpu/host_call_arm64.S -o libbbcpu.dylib
+          xcrun vtool -show-build libbbcpu.dylib
+          nm -gU libbbcpu.dylib > exports.txt
+          grep _bbr_dispatch exports.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-engine
+          path: |
+            reference/libbbcpu.dylib
+            reference/exports.txt
+          retention-days: 1
