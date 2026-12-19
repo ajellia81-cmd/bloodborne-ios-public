@@ -15,14 +15,7 @@ patch(base+'platform.c',[('if (pthread_setspecific(guest_tls_key,tcb))','extern 
 patch(base+'probe.c',[('static void *allocate(size_t size) {','''extern void guest_cpu_init(void* (*)(size_t,int));
 extern void guest_cpu_code(uintptr_t,size_t);
 extern uintptr_t guest_cpu_host_function(void*);
-extern void guest_cpu_thread_stack(void*,size_t);
-extern uint64_t guest_cpu_call(uintptr_t,unsigned,const uint64_t*);
-static uint64_t android_stack_call(uintptr_t fn,int n,const uint64_t* args,void *stack,size_t size) {
-    guest_cpu_thread_stack((char*)stack+size,size);
-    return guest_cpu_call(fn,(unsigned)n,args);
-}
 static void *allocate(size_t size) {'''),
-('bbcpu_call_on_stack(', 'android_stack_call('),
 ('image = allocate(round_page(size));','''guest_cpu_init(runtime_low_map);
     image = allocate(round_page(size));'''),
 ('if (resolved) value = resolved + relocs[i].addend;', '''if (resolved) value = relocs[i].kind == 1 ? guest_cpu_host_function((void*)(resolved+relocs[i].addend)) : resolved+relocs[i].addend;'''),
@@ -30,4 +23,26 @@ static void *allocate(size_t size) {'''),
                 if (host && relocs[i].kind==1) value=guest_cpu_host_function((void*)value);'''),
 ('bbcpu_recomp_load(bb_image_base);','guest_cpu_code((uintptr_t)image,size);')])
 # Keep internal CPU support symbols local, but resolve calls from the runtime to the new engine.
-patch('upstream-runtime/scripts/ios/build-core.sh',[('compile "$source" -std=gnu11','compile "$source" -Dbbcpu_call=legacy_call -Dbbcpu_call_full=legacy_call_full -Dbbcpu_set_thread_pointer=legacy_set_thread_pointer -std=gnu11')])
+patch('upstream-runtime/scripts/ios/build-core.sh',[('compile "$source" -std=gnu11','compile "$source" -Dbbcpu_call=legacy_call -Dbbcpu_call_on_stack=legacy_call_on_stack -Dbbcpu_call_full=legacy_call_full -Dbbcpu_set_thread_pointer=legacy_set_thread_pointer -std=gnu11')])
+
+# All stack-bound entry points (including guest pthreads) must use the same
+# native engine. Keep the host stack and guest stack separate.
+patch(base+'platform.c',[('uint32_t bb_guest_tls_displacement(void) {\n    pthread_once', '''extern void guest_cpu_thread_stack(void*, size_t);
+extern uint64_t guest_cpu_call(uintptr_t, unsigned, const uint64_t*);
+uint64_t bbcpu_call_on_stack(uintptr_t fn, int n, const uint64_t* args, void* stack, size_t size) {
+    if (!stack || size < 4096 || n < 0 || (n && !args)) abort();
+    guest_cpu_thread_stack((char*)stack + size, size);
+    return guest_cpu_call(fn, (unsigned)n, args);
+}
+uint32_t bb_guest_tls_displacement(void) {
+    pthread_once''')])
+patch(base+'runtime_thread.c',[
+ ('static void *host_start(void *p) {','''extern void guest_cpu_abandon(void);
+extern void guest_cpu_thread_end(void);
+static void *host_start(void *p) {'''),
+ ('    runtime_thread_keys_cleanup();','''    // A guest pthread_exit can longjmp across the CPU entry frame.
+    // Reset nesting before invoking any guest TLS destructor.
+    guest_cpu_abandon();
+    runtime_thread_keys_cleanup();
+    guest_cpu_thread_end();''')
+])
