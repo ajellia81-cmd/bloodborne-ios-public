@@ -23,12 +23,21 @@ jobs:
           sparse-checkout: |
             cpu
             src
+      - uses: actions/checkout@v4
+        with:
+          repository: ducvd89/Bloodborne-android-rebuild-tool
+          ref: 6ebb33b0c729a3942fddaa03965360c699d7d900
+          path: rebuild
+          persist-credentials: false
+          sparse-checkout: helpers
       - name: Compile Darwin CPU and link iPhoneOS ARM64
         working-directory: reference
         run: |
           set -euo pipefail
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           python3 ../tools/ios-darwin/adapt.py
+          sed -i '' 's/mach_vm_size_t copied/vm_size_t copied/' cpu/guest_cpu_aot.cpp
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -ffp-contract=off -fvisibility=hidden -c ../rebuild/helpers/bbr_x87_all.c -o unit.helpers.o
           xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0 -O2 -std=c++20 -fno-strict-aliasing -Icpu -Isrc -dynamiclib -install_name @rpath/libbbcpu.dylib cpu/guest_cpu_aot.cpp cpu/guest_cpu_native.cpp cpu/host_call_arm64.S -o libbbcpu.dylib
           xcrun vtool -show-build libbbcpu.dylib
           nm -gU libbbcpu.dylib > exports.txt
@@ -39,4 +48,5 @@ jobs:
           path: |
             reference/libbbcpu.dylib
             reference/exports.txt
+            reference/unit.helpers.o
           retention-days: 1
