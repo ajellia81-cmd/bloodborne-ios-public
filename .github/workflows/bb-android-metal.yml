@@ -90,6 +90,25 @@ jobs:
           s=s.replace(old,old+'\n    // AOT-only iOS: raw ARM64 callbacks cannot be guest code entries.\n    (void)counters;\n    return;')
           p.write_text(s)
           PYCODE
+      - name: Correct native presentation aspect and bound cache persistence
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('upstream-runtime/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp')
+          s=p.read_text()
+          old='    float frame_aspect = static_cast<float>(frame_width) / frame_height;'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n    // The AOT guest is still projecting at its original aspect; keep the composite undistorted.\n    const char* composite_fit = std::getenv("BB_NATIVE_COMPOSITE_FIT_16_9");\n    if (composite_fit && composite_fit[0] == \'1\') frame_aspect = 16.0f / 9.0f;')
+          p.write_text(s)
+          p=Path('upstream-runtime/gpu/shadps4/video_core/renderer_metal/bb_ios_pso_shards.h')
+          s=p.read_text()
+          assert s.count('last_creation+std::chrono::seconds(2)')==2
+          s=s.replace('last_creation+std::chrono::seconds(2)','last_creation+std::chrono::seconds(5)')
+          p.write_text(s)
+          # Check the exact target geometry with the same 16:9 fit calculation.
+          assert int(1320*16.0/9.0)==2346
+          assert (2868-2346)//2==261
+          PYCODE
       - name: Build actual iOS Metal GPU library
         run: |
           set -euo pipefail
@@ -140,7 +159,10 @@ jobs:
           p=Path('native/main.c')
           s=p.read_text()
           assert s.count('BB-Android build 3; native-compatible static patch profile.')==1
-          p.write_text(s.replace('BB-Android build 3; native-compatible static patch profile.','BB-Android build 4; AOT callback boundary safeguards.'))
+          s=s.replace('BB-Android build 3; native-compatible static patch profile.','BB-Android build 5; aspect-safe composite and selective PSO persistence.')
+          assert s.count('setenv("BB_IOS_PSO_WRITE","0",1);')==1
+          s=s.replace('setenv("BB_IOS_PSO_WRITE","0",1);','setenv("BB_IOS_PSO_WRITE","1",1);\n    setenv("BB_NATIVE_COMPOSITE_FIT_16_9","1",1);')
+          p.write_text(s)
           PYCODE
           "$(brew --prefix)/bin/bash" upstream-runtime/scripts/ios/build-core.sh 2>&1 | tee output/core-build.log
           cp upstream-runtime/out/ios/libbbios.a output/
@@ -149,7 +171,28 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/package-native.sh 2>&1 | tee output/package-build.log
-          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes256 -in output/Bloodborne-iOS-experimental-unsigned.ipa -outform DER -out output/runtime.cms tools/ios-device-probe/delivery-recipient.pem
+          cat > output/delivery-recipient.pem <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIDFzCCAf+gAwIBAgIUPKL+TCNPVwB/CmpfQ/dlMh9BcVswDQYJKoZIhvcNAQEL
+          BQAwGzEZMBcGA1UEAwwQUnVudGltZSBEZWxpdmVyeTAeFw0yNjEyMjAxMjExNDFa
+          Fw0yNjEyMjIxMjExNDFaMBsxGTAXBgNVBAMMEFJ1bnRpbWUgRGVsaXZlcnkwggEi
+          MA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQClDQKipnEGnBmDcggiaim61doe
+          Pm8lOg4irqO+twQlvxAPAqsrVTwG0Sw631jHpxZf6hayj93TdOFeKrjy0dJAEf7U
+          vP3xiYiO4czWWPQ5ac7bGMtKrT3Y9uLkdJM3PgP9C+jqiDQUHW468ev1OKTu9152
+          Z1/fAIj9cQmWVQh6vxVNjGb1k9tP41FCdtnBBugeTawJmOl7gh07duMlesQLaRtn
+          8w85mIyfZrbRieJ4ATYy6+iAg+VtDQHk3DR8MKmAFpzmFJ9o6VhTC3aYwMXm0COv
+          Mmxlbofln7B1SH6wzvXcIV6qwDc3VFzdFS8XIQYk4LCWwu6CpxeTmJiar9GDAgMB
+          AAGjUzBRMB0GA1UdDgQWBBQsxy2PPHy+Ql8ZfaLN17NnO52q6DAfBgNVHSMEGDAW
+          gBQsxy2PPHy+Ql8ZfaLN17NnO52q6DAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3
+          DQEBCwUAA4IBAQBHpDnthSferw13nQX6ZPI/O/pgj3AdsZykarubngx25ReILIoX
+          RiuTx9WXFexWUdQo4kbeZ0zkhgVV430vfjw6odFYDVdVQsY/Up+/3YpF42OC/oow
+          3sfA+xFbrrmGYOR1E+L9adUruEjzZkD7V9YE93vOu8FylmUgzcKskreszAq0FdQF
+          raZPiJtEnuQZQovxFglDcZBtYti0eqkxeNI+/8Vr24L2QxOfHlWz3YOPRijfGQwq
+          HjkKF5N7N7icc4FcqcGIRX0AOsxHmxCyLdV+tteSl80YBnBs9TPLs1nHcVSbKQ36
+          z/Rd0OB5tn4A8QqSZX8BA55i1fhSE2gt67h9
+          -----END CERTIFICATE-----
+          CERT
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes256 -in output/Bloodborne-iOS-experimental-unsigned.ipa -outform DER -out output/runtime.cms output/delivery-recipient.pem
       - uses: actions/upload-artifact@v4
         with:
           name: encrypted-runtime
