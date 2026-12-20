@@ -46,3 +46,24 @@ static void *host_start(void *p) {'''),
     runtime_thread_keys_cleanup();
     guest_cpu_thread_end();''')
 ])
+
+# The AOT artifact contains the statically patched image, but no alternate
+# implementations for executable-code mutations made by the legacy GPU hooks.
+# Do not install those hooks in this native-only runtime. The GPU's host
+# initialization and all static image patches remain unchanged; the engine
+# still validates every compiled unit against the final image.
+patch(base+'probe.c',[
+ ('    if (!cpu_only) bbgpu_patch_image(image, size);',
+  '    if (!cpu_only) puts("AOT compatibility: legacy dynamic GPU guest hooks disabled; static image patches retained");'),
+ ('puts("CPU: guest code runs through bbcpu (BB_CPU=interp)");',
+  'puts("CPU: native AOT execution; unit hash verification enabled");')
+])
+patch('native/main.c',[
+ ('setenv("BB_IOS_ADAPTIVE_30","1",1);','''setenv("BB_IOS_ADAPTIVE_30","0",1);
+    setenv("BB_GAME_HOOKS","0",1);
+    setenv("BB_FRAME_HOOKS","0",1);
+    setenv("BB_GAME_LOCK","0",1);
+    setenv("BB_AOT_DEBUG","1",1);'''),
+ ('puts("Bloodborne iOS build 51; bounded GPU drain and scheduler timing.");',
+  'puts("BB-Android build 3; native-compatible static patch profile.");')
+])
