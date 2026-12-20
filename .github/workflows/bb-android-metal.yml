@@ -78,6 +78,18 @@ jobs:
           set -euo pipefail
           xcrun --sdk macosx clang -std=gnu11 -Wall -Wextra -Werror -Iupstream-runtime/deps/ios-arm64/include native/display.c tests/display_profile.c -o output/display-profile-test
           output/display-profile-test | tee output/display-profile-test.txt
+      - name: Guard AOT-only host callback boundaries
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('upstream-runtime/gpu/shim/bbport_heap_sites.cpp')
+          s=p.read_text()
+          old='void InstallWrappers(bool counters) {'
+          assert s.count(old)==1
+          # Diagnostics only: leave the guest's allocation table intact.
+          s=s.replace(old,old+'\n    // AOT-only iOS: raw ARM64 callbacks cannot be guest code entries.\n    (void)counters;\n    return;')
+          p.write_text(s)
+          PYCODE
       - name: Build actual iOS Metal GPU library
         run: |
           set -euo pipefail
@@ -96,6 +108,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 ../tools/ios-darwin/adapt.py
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('cpu/guest_cpu_aot.cpp')
+          s=p.read_text()
+          old='        MissLogWrite(line, size_t(std::min<int>(m, int(sizeof line) - 1)));'
+          assert s.count(old)==1
+          s=s.replace(old,old+'\n        std::fprintf(stderr, "AOT detail: %s", line);\n        if (!inside) {\n            Dl_info info{};\n            if (dladdr(reinterpret_cast<const void*>(target), &info) && info.dli_fbase)\n                std::fprintf(stderr, "AOT outside target: %s +%#llx (%s)\\n", info.dli_fname ? info.dli_fname : "?", (unsigned long long)(target - reinterpret_cast<uintptr_t>(info.dli_fbase)), info.dli_sname ? info.dli_sname : "unknown symbol");\n        }')
+          p.write_text(s)
+          PYCODE
           xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=16.0 -O2 -std=c++20 -fno-strict-aliasing -Icpu -Isrc -dynamiclib -install_name @rpath/libbbcpu.dylib cpu/guest_cpu_aot.cpp cpu/guest_cpu_native.cpp cpu/host_call_arm64.S -o ../output/libbbcpu.dylib
       - name: Build actual runtime without GPU stubs
         run: |
@@ -104,6 +125,23 @@ jobs:
           python3 scripts/patch-interpreter-diagnostics.py
           python3 scripts/patch-ios-locale.py
           python3 tools/android-runtime/prepare.py
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          p=Path('upstream-runtime/src/probe.c')
+          s=p.read_text()
+          for old,new in [
+              ('    for (uint64_t i = 0; i < import_count; ++i) {\n        unsigned char *t = traps + i * 32;', '    const uintptr_t unresolved_stub = guest_cpu_host_function((void*)unresolved);\n    for (uint64_t i = 0; i < import_count; ++i) {\n        unsigned char *t = traps + i * 32;'),
+              ('uintptr_t handler = (uintptr_t)unresolved;', 'uintptr_t handler = unresolved_stub;'),
+              ('guest_cpu_code((uintptr_t)image,size);', 'guest_cpu_code((uintptr_t)image,size);\n        guest_cpu_code((uintptr_t)traps,round_page((import_count + 1) * 32));')
+          ]:
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          p.write_text(s)
+          p=Path('native/main.c')
+          s=p.read_text()
+          assert s.count('BB-Android build 3; native-compatible static patch profile.')==1
+          p.write_text(s.replace('BB-Android build 3; native-compatible static patch profile.','BB-Android build 4; AOT callback boundary safeguards.'))
+          PYCODE
           "$(brew --prefix)/bin/bash" upstream-runtime/scripts/ios/build-core.sh 2>&1 | tee output/core-build.log
           cp upstream-runtime/out/ios/libbbios.a output/
           cp upstream-runtime/out/ios/gpu/libbbgpu.a output/
