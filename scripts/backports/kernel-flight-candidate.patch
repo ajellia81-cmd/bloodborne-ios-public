@@ -1,0 +1,20 @@
+--- a/gpu/shadps4/video_core/renderer_metal/mtl_pso_cache.mm
++++ b/gpu/shadps4/video_core/renderer_metal/mtl_pso_cache.mm
+@@ -881,6 +881,17 @@
+         auto found = impl.kernel_states.find(key);
+         if (found != impl.kernel_states.end()) compute_state = found->second.state;
+     }
++    // Different parent pipelines may share a previously unseen kernel.
++    // Serialize only the same kernel fingerprint, then recheck the exact key.
++    std::optional<BbIosPso::Flights::Lease> kernel_flight;
++    if (!compute_state && impl.ios_shards->Enabled()) {
++        const u64 fingerprint = layout.empty() ? u64(key.first) :
++            XXH3_64bits_withSeed(layout.data(), layout.size() * sizeof(u64), u64(key.first));
++        kernel_flight.emplace(impl.ios_shards->flights.Acquire(5, fingerprint));
++        std::scoped_lock lock{impl.kernel_mutex};
++        auto found = impl.kernel_states.find(key);
++        if (found != impl.kernel_states.end()) compute_state = found->second.state;
++    }
+     if (!compute_state) {
+         bool archived = false;
+         compute_state = CreateWithArchive(

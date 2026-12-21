@@ -1,0 +1,182 @@
+--- a/gpu/shadps4/video_core/renderer_metal/mtl_pso_cache.mm
++++ b/gpu/shadps4/video_core/renderer_metal/mtl_pso_cache.mm
+@@ -8,6 +8,7 @@
+ #import <Metal/Metal.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <chrono>
+ #include <cstdio>
+ #include <condition_variable>
+@@ -39,21 +40,26 @@
+     return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+ }
+ 
+-void NoteIosPipelineCompile(u64 us) {
++void NoteIosPipelineCompile(u64 us, bool reused = false) {
+ #if TARGET_OS_IPHONE
+     static std::mutex mutex;
+     std::scoped_lock lock{mutex};
+     static auto last=Clock::now();
+-    static u64 calls=0,total=0,maximum=0,slow=0;
+-    ++calls;total+=us;maximum=std::max(maximum,us);slow+=us>=8000;
++    static u64 calls=0,total=0,maximum=0,slow=0,reuses=0;
++    if (reused) {
++        ++reuses;
++    } else {
++        ++calls;total+=us;maximum=std::max(maximum,us);slow+=us>=8000;
++    }
+     const auto now=Clock::now();
+     if(now-last>=std::chrono::seconds(5)) {
+-        std::printf("iOS streaming PSO: %llu creations, %.2f ms total, %.2f ms max, %llu over 8 ms in last interval\n",
+-                    (unsigned long long)calls,total/1000.0,maximum/1000.0,(unsigned long long)slow);
+-        calls=total=maximum=slow=0;last=now;
++        std::printf("iOS streaming PSO: %llu creations, %.2f ms total, %.2f ms max, %llu over 8 ms in last interval; %llu exact-state reuses\n",
++                    (unsigned long long)calls,total/1000.0,maximum/1000.0,(unsigned long long)slow,(unsigned long long)reuses);
++        calls=total=maximum=slow=reuses=0;last=now;
+     }
+ #else
+     (void)us;
++    (void)reused;
+ #endif
+ }
+ 
+@@ -181,6 +187,16 @@
+     };
+     std::mutex kernel_mutex;
+     std::map<KernelKey, SharedKernel> kernel_states;
++    // Renderer objects belong to this device. Retain both functions to prevent address recycling.
++    using NativeRenderKey = std::array<u64, 265>;
++    struct SharedRenderState {
++        id<MTLFunction> vertex;
++        id<MTLFunction> fragment;
++        id<MTLRenderPipelineState> state;
++    };
++    static constexpr size_t MaxSharedRenderStates = 512;
++    std::mutex native_render_mutex;
++    std::map<NativeRenderKey, SharedRenderState> native_render_states;
+     std::mutex debug_mutex; ///< BB_GS_DEBUG: the magenta fragment functions by source
+     std::map<std::string, std::unique_ptr<CompiledShader>> debug_fragments;
+ 
+@@ -476,6 +492,46 @@
+     return state;
+ }
+ 
++// Only for ordinary raster descriptors constructed below. All other fields are left at
++// identical defaults. Do not include the diagnostic label or binary archive lookup state.
++PsoCache::Impl::NativeRenderKey NativeRenderKeyFor(MTLRenderPipelineDescriptor* desc) {
++    PsoCache::Impl::NativeRenderKey key{};
++    size_t n = 0;
++    const auto append = [&](u64 value) { key.at(n++) = value; };
++    append(reinterpret_cast<uintptr_t>((__bridge void*)desc.vertexFunction));
++    append(reinterpret_cast<uintptr_t>((__bridge void*)desc.fragmentFunction));
++    append(desc.inputPrimitiveTopology);
++    append(desc.rasterSampleCount);
++    append(desc.depthAttachmentPixelFormat);
++    append(desc.stencilAttachmentPixelFormat);
++    for (NSUInteger i = 0; i < 8; ++i) {
++        MTLRenderPipelineColorAttachmentDescriptor* a = desc.colorAttachments[i];
++        append(a.pixelFormat);
++        append(a.writeMask);
++        append(a.blendingEnabled);
++        append(a.sourceRGBBlendFactor);
++        append(a.destinationRGBBlendFactor);
++        append(a.rgbBlendOperation);
++        append(a.sourceAlphaBlendFactor);
++        append(a.destinationAlphaBlendFactor);
++        append(a.alphaBlendOperation);
++    }
++    MTLVertexDescriptor* vd = desc.vertexDescriptor;
++    append(vd != nil);
++    for (NSUInteger i = 0; i < 31; ++i) {
++        MTLVertexAttributeDescriptor* a = vd.attributes[i];
++        MTLVertexBufferLayoutDescriptor* l = vd.layouts[i];
++        append(a.format);
++        append(a.offset);
++        append(a.bufferIndex);
++        append(l.stride);
++        append(l.stepFunction);
++        append(l.stepRate);
++    }
++    ASSERT(n == key.size());
++    return key;
++}
++
+ /// Keeps the descriptors of a pipeline new in the cache for the archive writes (called once per
+ /// PSO key, so the list holds no duplicates); `compiled`: not all from the archive, so the
+ /// archive file lacks it.
+@@ -540,6 +596,7 @@
+     pipeline->fs = fs;
+     std::string error;
+     bool from_archive = false;
++    bool state_reused = false;
+     u64 elapsed_us = 0;
+     NSMutableArray* record = [NSMutableArray array]; ///< the descriptors for the archive
+     @autoreleasepool {
+@@ -741,18 +798,43 @@
+                 !logic_op_warned.exchange(true)) {
+                 LOG_WARNING(Render, "Metal has no logic ops; the pipelines ignore them");
+             }
+-            const auto start = Clock::now();
+-            id state = CreateWithArchive(
+-                *impl, archive_loaded, desc,
+-                [&](MTLPipelineOption options, NSError** err) {
+-                    return [impl->mtl_device newRenderPipelineStateWithDescriptor:desc
+-                                                                          options:options
+-                                                                       reflection:nil
+-                                                                            error:err];
+-                },
+-                record, from_archive, error);
+-            elapsed_us = UsSince(start);
+-            NoteIosPipelineCompile(elapsed_us);
++            id<MTLRenderPipelineState> state = nil;
++            std::optional<Impl::NativeRenderKey> native_key;
++            std::optional<BbIosPso::Flights::Lease> native_flight;
++            if (!warming && !tessellation && !input.geometry && impl->ios_shards->Enabled()) {
++                native_key = NativeRenderKeyFor(desc);
++                const auto fingerprint = XXH3_64bits(native_key->data(),
++                                                     native_key->size() * sizeof(u64));
++                // Different wrapper keys can request the same native state concurrently.
++                native_flight.emplace(impl->ios_shards->flights.Acquire(6, fingerprint));
++                std::scoped_lock lock{impl->native_render_mutex};
++                const auto found = impl->native_render_states.find(*native_key);
++                if (found != impl->native_render_states.end()) {
++                    state = found->second.state;
++                    state_reused = true;
++                }
++            }
++            if (!state) {
++                const auto start = Clock::now();
++                state = CreateWithArchive(
++                    *impl, archive_loaded, desc,
++                    [&](MTLPipelineOption options, NSError** err) {
++                        return [impl->mtl_device newRenderPipelineStateWithDescriptor:desc
++                                                                              options:options
++                                                                           reflection:nil
++                                                                                error:err];
++                    },
++                    record, from_archive, error);
++                elapsed_us = UsSince(start);
++                if (state && native_key) {
++                    std::scoped_lock lock{impl->native_render_mutex};
++                    if (impl->native_render_states.size() < Impl::MaxSharedRenderStates) {
++                        impl->native_render_states.try_emplace(*native_key,
++                            Impl::SharedRenderState{desc.vertexFunction, desc.fragmentFunction, state});
++                    }
++                }
++            }
++            NoteIosPipelineCompile(elapsed_us, state_reused);
+             if (!state) {
+                 break;
+             }
+@@ -784,8 +866,8 @@
+     ++counters.render_pipelines;
+     counters.render_us += elapsed_us;
+     counters.archive_hits += from_archive;
+-    counters.compiled += !from_archive && pipeline->state;
+-    if (!from_archive && pipeline->state && impl->archive) {
++    counters.compiled += !state_reused && !from_archive && pipeline->state;
++    if (!state_reused && !from_archive && pipeline->state && impl->archive) {
+         ++counters.archive_adds;
+     }
+ 
