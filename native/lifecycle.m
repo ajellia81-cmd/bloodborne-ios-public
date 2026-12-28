@@ -2,6 +2,8 @@
 #import <Metal/Metal.h>
 #include "lifecycle.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <stdatomic.h>
 #include <pthread.h>
@@ -27,6 +29,82 @@ static void memory_report(const char *stage) {
 
 static _Atomic(uint64_t) completed_gpu_us;
 
+/* Build 53 telemetry: GPU busy time without counting overlapping command buffers twice.
+ * Completion callbacks can arrive slightly out of order, so this is a close lower bound. */
+static pthread_mutex_t gpu_busy_lock=PTHREAD_MUTEX_INITIALIZER;
+static double gpu_busy_end,gpu_busy_seconds;
+static void note_gpu_interval(double start,double end){
+    pthread_mutex_lock(&gpu_busy_lock);
+    const double from=start>gpu_busy_end?start:gpu_busy_end;
+    if(end>from){gpu_busy_seconds+=end-from;gpu_busy_end=end;}
+    pthread_mutex_unlock(&gpu_busy_lock);
+}
+static double take_gpu_busy_seconds(void){
+    pthread_mutex_lock(&gpu_busy_lock);
+    const double value=gpu_busy_seconds;gpu_busy_seconds=0;
+    pthread_mutex_unlock(&gpu_busy_lock);
+    return value;
+}
+
+/* Per-thread CPU time since the previous report. Only the frame reporter calls this,
+ * and it holds thread_report_lock, so the history needs no other protection. */
+#define BB_THREADS 256
+struct thread_sample{uint64_t id,cpu_ns;char name[64];double share;};
+static pthread_mutex_t thread_report_lock=PTHREAD_MUTEX_INITIALIZER;
+static int by_share(const void *a,const void *b){
+    const double x=((const struct thread_sample*)a)->share,y=((const struct thread_sample*)b)->share;
+    return x<y?1:x>y?-1:0;
+}
+static void thread_report(uint64_t elapsed_ns){
+    static struct thread_sample previous[BB_THREADS],current[BB_THREADS];
+    static unsigned previous_count;
+    thread_act_array_t threads=NULL;mach_msg_type_number_t total=0;
+    pthread_mutex_lock(&thread_report_lock);
+    if(task_threads(mach_task_self(),&threads,&total)!=KERN_SUCCESS){
+        pthread_mutex_unlock(&thread_report_lock);return;
+    }
+    unsigned count=0;double sum=0;
+    for(mach_msg_type_number_t i=0;i<total;++i){
+        thread_identifier_info_data_t ident;mach_msg_type_number_t ic=THREAD_IDENTIFIER_INFO_COUNT;
+        thread_extended_info_data_t ext;mach_msg_type_number_t ec=THREAD_EXTENDED_INFO_COUNT;
+        if(count<BB_THREADS &&
+           thread_info(threads[i],THREAD_IDENTIFIER_INFO,(thread_info_t)&ident,&ic)==KERN_SUCCESS &&
+           thread_info(threads[i],THREAD_EXTENDED_INFO,(thread_info_t)&ext,&ec)==KERN_SUCCESS){
+            struct thread_sample *t=&current[count++];
+            t->id=ident.thread_id;t->cpu_ns=ext.pth_user_time+ext.pth_system_time;
+            snprintf(t->name,sizeof(t->name),"%.63s",ext.pth_name[0]?ext.pth_name:"unnamed");
+            t->share=0;
+            for(unsigned j=0;j<previous_count;++j) if(previous[j].id==t->id){
+                if(t->cpu_ns>previous[j].cpu_ns)
+                    t->share=100.0*(t->cpu_ns-previous[j].cpu_ns)/elapsed_ns;
+                break;
+            }
+            sum+=t->share;
+        }
+        mach_port_deallocate(mach_task_self(),threads[i]);
+    }
+    vm_deallocate(mach_task_self(),(vm_address_t)threads,total*sizeof(thread_act_t));
+    memcpy(previous,current,count*sizeof(current[0]));previous_count=count;
+    qsort(current,count,sizeof(current[0]),by_share);
+    char line[1024];size_t used=0;line[0]=0;
+    for(unsigned i=0;i<count && i<8 && current[i].share>=1.0 && used<sizeof(line)-1;++i){
+        const int n=snprintf(line+used,sizeof(line)-used," [%llu %s %.0f%%]",
+            (unsigned long long)current[i].id,current[i].name,current[i].share);
+        if(n<0)break;
+        used+=(size_t)n;
+    }
+    printf("iOS CPU: total %.0f%% of one core, %u threads; top%s\n",sum,count,line);
+    pthread_mutex_unlock(&thread_report_lock);
+}
+
+#define BB_FRAMES 1024
+static uint64_t frame_samples[BB_FRAMES];
+static unsigned frame_sample_count;
+static int by_interval(const void *a,const void *b){
+    const uint64_t x=*(const uint64_t*)a,y=*(const uint64_t*)b;
+    return x<y?-1:x>y?1:0;
+}
+
 /* Called with the GPU lease held. All runtime Metal command buffers use this bridge. */
 void bb_ios_metal_commit_locked(void *buffer) {
     id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)buffer;
@@ -51,6 +129,7 @@ void bb_ios_metal_commit_locked(void *buffer) {
         const double gpu_start = completed.GPUStartTime;
         const double duration = completed.GPUEndTime - gpu_start;
         if (duration > 0 && gpu_start > 0) {
+            note_gpu_interval(gpu_start, gpu_start + duration);
             atomic_fetch_add_explicit(&completed_gpu_us, (uint64_t)(duration * 1e6),
                                       memory_order_relaxed);
         }
@@ -95,15 +174,17 @@ static uint64_t last_frame_ns,window_ns,frame_max_ns,frame_intervals;
 static void reset_frame_stats(void){
     pthread_mutex_lock(&frame_stats_lock);
     last_frame_ns=window_ns=frame_max_ns=frame_intervals=0;
+    frame_sample_count=0;
     pthread_mutex_unlock(&frame_stats_lock);
 }
 void bb_ios_note_frame(void){
     struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
     const uint64_t now=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
     pthread_mutex_lock(&frame_stats_lock);
-    if(!last_frame_ns){atomic_exchange(&completed_gpu_us,0);last_frame_ns=window_ns=now;pthread_mutex_unlock(&frame_stats_lock);return;}
+    if(!last_frame_ns){atomic_exchange(&completed_gpu_us,0);take_gpu_busy_seconds();frame_sample_count=0;last_frame_ns=window_ns=now;pthread_mutex_unlock(&frame_stats_lock);return;}
     const uint64_t interval=now-last_frame_ns;last_frame_ns=now;++frame_intervals;
     if(interval>frame_max_ns)frame_max_ns=interval;
+    if(frame_sample_count<BB_FRAMES)frame_samples[frame_sample_count++]=interval;
     const uint64_t elapsed=now-window_ns;
     if (elapsed < 5000000000ull) {
         pthread_mutex_unlock(&frame_stats_lock);
@@ -112,9 +193,31 @@ void bb_ios_note_frame(void){
     const uint64_t frames = frame_intervals;
     const uint64_t max_interval = frame_max_ns;
     const uint64_t gpu_us = atomic_exchange_explicit(&completed_gpu_us, 0, memory_order_relaxed);
+    static uint64_t sorted[BB_FRAMES];
+    static pthread_mutex_t percentile_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&percentile_lock);
+    const unsigned samples = frame_sample_count;
+    memcpy(sorted, frame_samples, samples * sizeof(sorted[0]));
+    frame_sample_count = 0;
     window_ns = now;
     frame_max_ns = frame_intervals = 0;
     pthread_mutex_unlock(&frame_stats_lock);
+
+    if (samples) {
+        qsort(sorted, samples, sizeof(sorted[0]), by_interval);
+        unsigned late = 0, stalls = 0;
+        for (unsigned i = 0; i < samples; ++i) {
+            late += sorted[i] > 34000000ull;
+            stalls += sorted[i] > 100000000ull;
+        }
+        printf("iOS frame spread: p50 %.2f p95 %.2f p99 %.2f ms; over 34 ms %u, over 100 ms %u of %u frames\n",
+               sorted[(samples - 1) * 50 / 100] / 1e6, sorted[(samples - 1) * 95 / 100] / 1e6,
+               sorted[(samples - 1) * 99 / 100] / 1e6, late, stalls, samples);
+    }
+    pthread_mutex_unlock(&percentile_lock);
+    printf("iOS GPU busy per presented frame: %.2f ms (overlaps counted once)\n",
+           take_gpu_busy_seconds() * 1000.0 / frames);
+    thread_report(elapsed);
 
     static const char* names[] = {"nominal", "fair", "serious", "critical"};
     NSProcessInfo* info = NSProcessInfo.processInfo;
