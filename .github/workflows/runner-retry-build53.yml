@@ -1,0 +1,18 @@
+name: Runner retry for Build 53
+on:
+  push:
+    branches: [ci/runner-retry-build53]
+    paths: ['.github/workflows/runner-retry-build53.yml']
+permissions:
+  actions: write
+  checks: read
+  contents: read
+jobs:
+  retry:
+    # Single controller for the existing public diagnostic build. No secrets or build inputs.
+    uses: ajellia81-cmd/runner-retry-policy/.github/workflows/retry.yml@6fdf1452ec1f40661111a933de710eb030dd0d2e
+    with:
+      run_id: "52255552611"
+      source_sha: "d6cdab8c9cb0d160fe864fc29680332daee70189"
+      job_name: "build"
+      intel_compatible: true
