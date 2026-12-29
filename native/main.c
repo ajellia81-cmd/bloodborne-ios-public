@@ -35,7 +35,7 @@ int main(int argc,char **argv) {
         setvbuf(stdout,NULL,_IOLBF,BUFSIZ);
         dup2(fileno(stdout),STDERR_FILENO);
     }
-    puts("Bloodborne iOS build 53; frame, GPU and thread CPU telemetry.");
+    puts("Bloodborne iOS build 54; 512 MiB less wired memory, system memory telemetry.");
     printf("iOS session: pid=%ld epoch=%lld\n",(long)getpid(),(long long)time(NULL));
     setenv("BB_CONFIG",config,1);
     setenv("BB_GPU_USER_DIR",user,1);
@@ -46,7 +46,11 @@ int main(int argc,char **argv) {
     setenv("BB_METAL_ARCHIVE","0",1);
     setenv("BB_IOS_PSO_SHARDS","1",1);
     setenv("BB_IOS_PSO_WRITE","0",1);
-    setenv("BB_GC_BUDGET_CAP_MB","7936",1);
+    setenv("BB_GC_BUDGET_CAP_MB","7424",1);
+    /* Build 54: the 512 MiB render resource cache is only needed above 30 FPS. Without it the
+     * guest pool that stays wired for Metal is 512 MiB smaller; the texture cap drops with it. */
+    setenv("BB_RENDER_RESOURCE_CACHE_MB","160",1);
+    setenv("BB_DMEM_EXTRA_MB","0",1);
     setenv("BB_GC_PRESSURE_IDLE_SECONDS","9",1);
     setenv("BB_AUDIO_STATS","1",1);
     setenv("BB_VK_RECORD_THREADS","2",1);

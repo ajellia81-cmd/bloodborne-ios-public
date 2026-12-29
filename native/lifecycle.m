@@ -25,6 +25,16 @@ static void memory_report(const char *stage) {
         printf("iOS memory (%s): footprint=%llu MiB, remaining allocation allowance=%llu MiB epoch=%lld\n",stage,
             (unsigned long long)(info.phys_footprint>>20),
             (unsigned long long)(os_proc_available_memory()>>20),(long long)time(NULL));
+    /* Jetsam can kill for system-wide shortage while this process's footprint stays small:
+     * wired GPU memory shows up here and not in phys_footprint. */
+    vm_statistics64_data_t vm={0};mach_msg_type_number_t vm_count=HOST_VM_INFO64_COUNT;
+    const mach_port_t host=mach_host_self();
+    if(host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&vm,&vm_count)==KERN_SUCCESS)
+        printf("iOS system memory (%s): wired=%llu MiB, free=%llu MiB, compressor=%llu MiB\n",stage,
+            (unsigned long long)(((uint64_t)vm.wire_count*vm_kernel_page_size)>>20),
+            (unsigned long long)(((uint64_t)vm.free_count*vm_kernel_page_size)>>20),
+            (unsigned long long)(((uint64_t)vm.compressor_page_count*vm_kernel_page_size)>>20));
+    mach_port_deallocate(mach_task_self(),host);
 }
 
 static _Atomic(uint64_t) completed_gpu_us;
