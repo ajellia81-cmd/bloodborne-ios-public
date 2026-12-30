@@ -37,3 +37,20 @@ for wait, tail, label in (
     }}
 }}""")
 scheduler.write_text(source)
+
+# Build 56: with fences honest and no draw pipe (fewer than 8 threads), the GPU command thread
+# spent up to 44% of its time spinning until the recording thread reached the small guest copies
+# queued behind all its Metal encoding (Build 55 "blocked: host copies"). Copy them at once on
+# this thread instead, the path the runtime already takes when recording is direct.
+buffer_cache = runtime / "gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp"
+source = buffer_cache.read_text()
+old = "    if (!device.Recorder().DefersRecording()) {\n        // bbport: commands recorded on this thread"
+assert source.count(old) == 1, "small guest copy"
+source = source.replace(old, """    static const bool inline_copies = [] {
+        const char* env = std::getenv("BB_SMALL_COPIES_INLINE");
+        return env && env[0] == '1';
+    }();
+    if (inline_copies || !device.Recorder().DefersRecording()) {
+        // bbport: commands recorded on this thread""")
+buffer_cache.write_text(source)
+print("iOS: small guest copies can run on the GPU command thread (BB_SMALL_COPIES_INLINE)")

@@ -35,7 +35,7 @@ int main(int argc,char **argv) {
         setvbuf(stdout,NULL,_IOLBF,BUFSIZ);
         dup2(fileno(stdout),STDERR_FILENO);
     }
-    puts("Bloodborne iOS build 55; frame stall statistics.");
+    puts("Bloodborne iOS build 56; inline small guest copies, frame stall statistics.");
     printf("iOS session: pid=%ld epoch=%lld\n",(long)getpid(),(long long)time(NULL));
     setenv("BB_CONFIG",config,1);
     setenv("BB_GPU_USER_DIR",user,1);
@@ -56,6 +56,8 @@ int main(int argc,char **argv) {
     /* Build 55 diagnostics: the runtime's own stall statistics (GPU thread idle and blocked
      * shares, long-frame details), to find where slow frames wait while the GPU is not busy. */
     setenv("BB_FRAME_STATS","1",1);
+    /* Build 56: no waiting for the recording thread to run small guest copies. 0 restores it. */
+    setenv("BB_SMALL_COPIES_INLINE","1",1);
     setenv("BB_VK_RECORD_THREADS","2",1);
     setenv("BB_FRAMES_AHEAD","2",1);
     puts("iOS memory: monolithic archive off; bounded per-pipeline disk cache enabled");
