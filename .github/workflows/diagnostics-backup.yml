@@ -1,0 +1,64 @@
+# Copies the game-data-free runtime diagnostics of a successful owner build into the owner's
+# private archive. This file and its script always run from the default branch.
+name: Back up runtime diagnostics
+on:
+  workflow_run:
+    workflows: ["iOS Metal runtime build"]
+    types: [completed]
+  workflow_dispatch: # synthetic end-to-end test only; it never touches real build output
+permissions: {}
+concurrency:
+  group: diagnostics-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    # Owner builds only: a dispatch, or a push to main. Never pull requests or forks.
+    if: >-
+      github.repository == 'ajellia81-cmd/bloodborne-ios-public' &&
+      github.actor == github.repository_owner &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.triggering_actor.login == github.repository_owner &&
+        (github.event.workflow_run.event == 'workflow_dispatch' ||
+         (github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the diagnostics artifact of that run
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "ios-metal-runtime-diagnostics" and (.expired | not))]' > artifacts.json
+          test "$(jq length artifacts.json)" = 1
+          test "$(jq '.[0].size_in_bytes <= 62914560' artifacts.json)" = true
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$(jq '.[0].id' artifacts.json)/zip" > diagnostics.zip
+          python3 -I scripts/diagnostics_backup.py validate diagnostics.zip \
+            --sha256 "$(jq -r '.[0].digest | ltrimstr("sha256:")' artifacts.json)" \
+            --meta meta.json --run-id "$RUN_ID" --head-sha "$HEAD_SHA"
+      - name: Make synthetic test files
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          python3 -I scripts/diagnostics_backup.py synthetic diagnostics.zip
+          python3 -I scripts/diagnostics_backup.py validate diagnostics.zip \
+            --sha256 "$(sha256sum diagnostics.zip | cut -d' ' -f1)" \
+            --meta meta.json --run-id "$GITHUB_RUN_ID" --head-sha "$GITHUB_SHA"
+      - name: Store in the private archive and read it back
+        env:
+          BB_DIAGNOSTICS_WRITE_TOKEN: ${{ secrets.BB_DIAGNOSTICS_WRITE_TOKEN }}
+          TEST_DEST: ${{ github.event_name == 'workflow_dispatch' && format('test/synthetic-{0}', github.run_id) || '' }}
+        run: python3 -I scripts/diagnostics_backup.py store diagnostics.zip --meta meta.json --dest "$TEST_DEST"
