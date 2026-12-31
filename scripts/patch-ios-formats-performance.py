@@ -54,3 +54,13 @@ source = source.replace(old, """    static const bool inline_copies = [] {
         // bbport: commands recorded on this thread""")
 buffer_cache.write_text(source)
 print("iOS: small guest copies can run on the GPU command thread (BB_SMALL_COPIES_INLINE)")
+
+# Build 58: the guest wait report hides waits of 5 ms and more, which are the ones that can hold a
+# frame back. Show them, and enough rows that sleeping helper threads do not push others out.
+kernel = runtime / "src/runtime_kernel.c"
+source = kernel.read_text()
+for old, new in (("i<n && i<12;++i) if (rows[i].ns/rows[i].count<5000000)", "i<n && i<40;++i)"),):
+    assert source.count(old) == 1, "guest wait report"
+    source = source.replace(old, new)
+kernel.write_text(source)
+print("iOS: the guest wait report includes long waits")

@@ -35,7 +35,7 @@ int main(int argc,char **argv) {
         setvbuf(stdout,NULL,_IOLBF,BUFSIZ);
         dup2(fileno(stdout),STDERR_FILENO);
     }
-    puts("Bloodborne iOS build 57; render pass split statistics.");
+    puts("Bloodborne iOS build 58; game thread wait statistics.");
     printf("iOS session: pid=%ld epoch=%lld\n",(long)getpid(),(long long)time(NULL));
     setenv("BB_CONFIG",config,1);
     setenv("BB_GPU_USER_DIR",user,1);
@@ -58,9 +58,8 @@ int main(int argc,char **argv) {
     setenv("BB_FRAME_STATS","1",1);
     /* Build 56: no waiting for the recording thread to run small guest copies. 0 restores it. */
     setenv("BB_SMALL_COPIES_INLINE","1",1);
-    /* Build 57 diagnostics: which code splits render passes (each split stores and reloads the
-     * attachments on a tile GPU), reported every 5 s. No rendering change. */
-    setenv("BB_PASS_BREAKS","1",1);
+    /* Build 58 diagnostics: which game threads wait, and for how long (costs a few percent). */
+    setenv("BB_WAIT_STATS","1",1);
     setenv("BB_VK_RECORD_THREADS","2",1);
     setenv("BB_FRAMES_AHEAD","2",1);
     puts("iOS memory: monolithic archive off; bounded per-pipeline disk cache enabled");
