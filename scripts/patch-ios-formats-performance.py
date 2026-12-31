@@ -64,3 +64,46 @@ for old, new in (("i<n && i<12;++i) if (rows[i].ns/rows[i].count<5000000)", "i<n
     source = source.replace(old, new)
 kernel.write_text(source)
 print("iOS: the guest wait report includes long waits")
+
+# Build 60: a long stutter on entering a wide area began right after "a hit collector reached 65536
+# hits", with the main thread busy for 400 ms and more per frame. Report, at most once a second and
+# only past the cap, how many hits are dropped, one hit's first floats and the guest callers.
+hooks = runtime / "gpu/shim/bbport_guest_hooks.cpp"
+source = hooks.read_text()
+for old, new in (
+    ("#include <atomic>\n", "#include <atomic>\n#include <chrono>\n"),
+    ("    if (hits_dropped.fetch_add(1, std::memory_order_relaxed) == 0) {\n",
+     """    const u64 total = hits_dropped.fetch_add(1, std::memory_order_relaxed) + 1;
+    static thread_local u64 pending = 0;
+    static thread_local std::chrono::steady_clock::time_point last{};
+    if (pending++ % 1024 == 0) {
+        const auto now = std::chrono::steady_clock::now();
+        if (last == std::chrono::steady_clock::time_point{} || now - last >= std::chrono::seconds(1)) {
+            last = now;
+            float f[8] = {};
+            if (r->rsi) std::memcpy(f, reinterpret_cast<const void*>(r->rsi), sizeof(f));
+            char callers[256] = "";
+            int used = 0;
+            // The return address, then the rbp chain, never leaving 1 MiB of this stack.
+            u64 frame = r->rbp, ret = *reinterpret_cast<const u64*>(r->rsp);
+            for (int depth = 0; depth < 10; ++depth) {
+                used += std::snprintf(callers + used, sizeof(callers) - used, " %llx",
+                                      static_cast<unsigned long long>(ret - ImageBase));
+                if (used >= int(sizeof(callers)) - 20 || (frame & 7) || frame < r->rsp ||
+                    frame - r->rsp > 0x100000) break;
+                const auto* words = reinterpret_cast<const u64*>(frame);
+                ret = words[1];
+                frame = words[0];
+            }
+            std::printf("Hit collector over the cap: %llu dropped in total; hit %g %g %g %g / %g %g "
+                        "%g %g; callers%s\\n", static_cast<unsigned long long>(total), f[0], f[1], f[2],
+                        f[3], f[4], f[5], f[6], f[7], callers);
+        }
+    }
+    if (total == 1) {
+"""),
+):
+    assert source.count(old) == 1, "hit collector report"
+    source = source.replace(old, new)
+hooks.write_text(source)
+print("iOS: hits dropped past the collector cap are reported")
