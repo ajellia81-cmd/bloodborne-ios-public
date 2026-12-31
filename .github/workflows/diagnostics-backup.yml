@@ -5,7 +5,16 @@ on:
   workflow_run:
     workflows: ["iOS Metal runtime build"]
     types: [completed]
-  workflow_dispatch: # synthetic end-to-end test only; it never touches real build output
+  # Without run_id: the synthetic end-to-end test, which never touches real build output.
+  # With run_id: store that successful owner build's diagnostics in base/run<ID>-<commit>.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: iOS Metal build run to store
+        required: false
+      intended_build:
+        description: build number the source was meant to be, if the artifact says another
+        required: false
 permissions: {}
 concurrency:
   group: diagnostics-backup
@@ -34,13 +43,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch the diagnostics artifact of that run
-        if: github.event_name == 'workflow_run'
+        if: github.event_name == 'workflow_run' || inputs.run_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          # The same conditions as the automatic trigger, checked against the run itself.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg owner "$OWNER" '
+            .conclusion == "success" and .path == ".github/workflows/ios-metal.yml"
+            and .head_repository.full_name == $repo and .triggering_actor.login == $owner
+            and (.event == "workflow_dispatch" or (.event == "push" and .head_branch == "main"))' run.json > /dev/null
+          HEAD_SHA="$(jq -r .head_sha run.json)"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" \
             --jq '[.artifacts[] | select(.name == "ios-metal-runtime-diagnostics" and (.expired | not))]' > artifacts.json
           test "$(jq length artifacts.json)" = 1
@@ -50,7 +67,7 @@ jobs:
             --sha256 "$(jq -r '.[0].digest | ltrimstr("sha256:")' artifacts.json)" \
             --meta meta.json --run-id "$RUN_ID" --head-sha "$HEAD_SHA"
       - name: Make synthetic test files
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.run_id == ''
         run: |
           set -euo pipefail
           python3 -I scripts/diagnostics_backup.py synthetic diagnostics.zip
@@ -60,5 +77,14 @@ jobs:
       - name: Store in the private archive and read it back
         env:
           BB_DIAGNOSTICS_WRITE_TOKEN: ${{ secrets.BB_DIAGNOSTICS_WRITE_TOKEN }}
-          TEST_DEST: ${{ github.event_name == 'workflow_dispatch' && format('test/synthetic-{0}', github.run_id) || '' }}
-        run: python3 -I scripts/diagnostics_backup.py store diagnostics.zip --meta meta.json --dest "$TEST_DEST"
+          TEST_DEST: ${{ github.event_name == 'workflow_dispatch' && inputs.run_id == '' && format('test/synthetic-{0}', github.run_id) || '' }}
+          RUN_ID: ${{ inputs.run_id }}
+          INTENDED_BUILD: ${{ inputs.intended_build }}
+        run: |
+          set -euo pipefail
+          dest="$TEST_DEST"
+          if [ -n "$RUN_ID" ]; then
+            dest="base/run$RUN_ID-$(jq -r '.head_sha[0:7]' meta.json)"
+          fi
+          python3 -I scripts/diagnostics_backup.py store diagnostics.zip --meta meta.json --dest "$dest" \
+            --intended-build "$INTENDED_BUILD"

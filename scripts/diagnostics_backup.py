@@ -144,6 +144,7 @@ def main():
     parser.add_argument("--dest")
     parser.add_argument("--run-id", default="")
     parser.add_argument("--head-sha", default="")
+    parser.add_argument("--intended-build", default="")
     args = parser.parse_args()
     if args.command == "synthetic":
         synthetic(args.zip)
@@ -155,8 +156,14 @@ def main():
     else:
         meta = json.load(open(args.meta))
         dest = args.dest or f"base/build{meta['build']}"
-        if not re.fullmatch(r"base/build[0-9]{1,5}|test/synthetic-[0-9]+", dest):
+        if not re.fullmatch(r"base/build[0-9]{1,5}|base/run[0-9]+-[0-9a-f]{7}|test/synthetic-[0-9]+", dest):
             fail("destination not allowed")
+        if args.intended_build and args.intended_build != meta["build"]:
+            if not re.fullmatch(r"[0-9]{1,5}", args.intended_build):
+                fail("intended build is not a number")
+            meta.update(intended_build=args.intended_build,
+                        build_number_mismatch=f"source is Build {args.intended_build}, "
+                                              f"the app says {meta['build']} (number not raised)")
         store(args.zip, meta, dest)
 
 
