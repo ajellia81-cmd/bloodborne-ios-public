@@ -32,6 +32,24 @@ concurrency:
   group: ios-metal-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # The patched runtime's hooked hit push_back, with both dispatch paths (no game data).
+  hook-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the integer-only hook path against the full one
+        run: |
+          set -euo pipefail
+          git init upstream-runtime
+          git -C upstream-runtime remote add origin https://github.com/bloodborne-native/bloodborne-runtime.git
+          git -C upstream-runtime fetch --depth 1 origin 9f0596350518efefcfd236d71e7b938eb3b8886f
+          git -C upstream-runtime checkout --detach FETCH_HEAD
+          git -C upstream-runtime submodule update --init --depth 1 bbcpu recomp third_party/LibAtrac9 gpu/third_party/imgui
+          for patch in touch-menu lifecycle streaming pso-cache observers formats-performance; do
+            python3 "scripts/patch-ios-$patch.py"
+          done
+          bash scripts/test-hook-fast-path.sh upstream-runtime
   build:
     runs-on: macos-15-intel
     # Intel runners build the Homebrew tools from source (about 60 min); 90 was not enough

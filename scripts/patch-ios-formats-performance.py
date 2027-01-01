@@ -107,3 +107,86 @@ for old, new in (
     source = source.replace(old, new)
 hooks.write_text(source)
 print("iOS: hits dropped past the collector cap are reported")
+
+# Build 61: the hit collector's push_back is hooked, and every call built the full register
+# snapshot (16 ymm copied in and out) although the hook uses four integer registers. A hooked
+# recompiled function can now name an integer-only handler; what the hook does is unchanged.
+# tests/hook_fast_path.c checks both paths against each other.
+recomp = runtime / "bbcpu/src/cpu/recomp.c"
+source = recomp.read_text()
+for old, new in (
+    ("typedef struct { uint64_t entry, trap; RcFn fn; } Hooked;\n",
+     """typedef void (*GprHook)(uint64_t *r);
+typedef struct { uint64_t entry, trap; RcFn fn; GprHook gpr; } Hooked;
+static struct { uint64_t entry; GprHook gpr; } gpr_hooks[HOOKED_MAX];
+static int gpr_hook_count;
+"""),
+    ("    const Hooked *h = &hooked[i];\n    BbGuestRegs regs;\n",
+     """    const Hooked *h = &hooked[i];
+    if (h->gpr) { /* r[] in encoding order; the handler does not move rip */
+        h->gpr(cpu->r);
+        cpu->rip = h->entry;
+        h->fn(cpu);
+        return;
+    }
+    BbGuestRegs regs;
+"""),
+    ("        hooked[hooked_count] = (Hooked){entry, trap, fn};\n",
+     """        GprHook gpr = NULL;
+        for (int g = 0; g < gpr_hook_count; ++g)
+            if (gpr_hooks[g].entry == entry) gpr = gpr_hooks[g].gpr;
+        hooked[hooked_count] = (Hooked){entry, trap, fn, gpr};
+"""),
+    ("/* The wrapper for a function at `entry`",
+     """/* Before bbcpu_recomp_load. The trap handler stays for the function run by the translator. */
+void bbcpu_set_gpr_hook(uint64_t entry, GprHook fn) {
+    if (gpr_hook_count < HOOKED_MAX) {
+        gpr_hooks[gpr_hook_count].entry = entry;
+        gpr_hooks[gpr_hook_count++].gpr = fn;
+    }
+}
+
+/* The wrapper for a function at `entry`"""),
+):
+    assert source.count(old) == 1, "integer-only hook"
+    source = source.replace(old, new)
+recomp.write_text(source)
+
+source = hooks.read_text()
+for old, new in (
+    ("void __attribute__((sysv_abi)) HitPushBackHook(u64, const Core::GuestRegisterSnapshot* r) {\n",
+     "void HitPushBackRegisters(u64& rdi, u64 rsi, u64 rbp, u64 rsp) {\n"),
+    ("    const auto* array = reinterpret_cast<const u8*>(r->rdi);\n",
+     "    const auto* array = reinterpret_cast<const u8*>(rdi);\n"),
+    ("    const_cast<Core::GuestRegisterSnapshot*>(r)->rdi = reinterpret_cast<u64>(&scratch);\n",
+     "    rdi = reinterpret_cast<u64>(&scratch);\n"),
+    ("if (r->rsi) std::memcpy(f, reinterpret_cast<const void*>(r->rsi), sizeof(f));",
+     "if (rsi) std::memcpy(f, reinterpret_cast<const void*>(rsi), sizeof(f));"),
+    ("u64 frame = r->rbp, ret = *reinterpret_cast<const u64*>(r->rsp);",
+     "u64 frame = rbp, ret = *reinterpret_cast<const u64*>(rsp);"),
+    ("frame < r->rsp ||\n                    frame - r->rsp > 0x100000) break;",
+     "frame < rsp ||\n                    frame - rsp > 0x100000) break;"),
+    ("// An invalid character id (0x8000000000000000) in",
+     """void __attribute__((sysv_abi)) HitPushBackHook(u64, const Core::GuestRegisterSnapshot* r) {
+    auto* regs = const_cast<Core::GuestRegisterSnapshot*>(r);
+    HitPushBackRegisters(regs->rdi, regs->rsi, regs->rbp, regs->rsp);
+}
+/// bbcpu's integer-only path (r[] in encoding order: rdx 2, rsp 4, rbp 5, rsi 6, rdi 7).
+void HitPushBackGpr(std::uint64_t* r) {
+    u64 rdi = r[7];
+    HitPushBackRegisters(rdi, r[6], r[5], r[4]);
+    r[7] = rdi;
+}
+
+// An invalid character id (0x8000000000000000) in"""),
+    ('    const char* hits = install("BB_FIX_HIT_COLLECTOR", HitPushBack, HitPushBackEntry, HitPushBackHook);\n',
+     '''    const char* hits = install("BB_FIX_HIT_COLLECTOR", HitPushBack, HitPushBackEntry, HitPushBackHook);
+    if (std::strcmp(hits, "on") == 0) bbcpu_set_gpr_hook(ImageBase + HitPushBack, HitPushBackGpr);
+'''),
+    ('#include "cpu/bbcpu.h"\n',
+     '#include "cpu/bbcpu.h"\nextern "C" void bbcpu_set_gpr_hook(std::uint64_t entry, void (*fn)(std::uint64_t*));\n'),
+):
+    assert source.count(old) == 1, "hit collector integer path"
+    source = source.replace(old, new)
+hooks.write_text(source)
+print("iOS: the hit collector hook runs without the full register snapshot")
