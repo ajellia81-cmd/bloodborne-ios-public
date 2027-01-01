@@ -145,7 +145,7 @@ jobs:
         id: ios-gpu-cache
         with:
           path: upstream-runtime/out/ios/gpu
-          key: ios-gpu-xcode26.3-${{ steps.runtime_pin.outputs.sha }}-${{ hashFiles('output/runtime-sha.txt', 'upstream-runtime/deps/packages.cmake', 'scripts/patch-ios-touch-menu.py', 'scripts/patch-ios-lifecycle.py', 'scripts/patch-ios-streaming.py', 'scripts/patch-ios-pso-cache.py', 'native/pso_shards.h', 'native/pso_cache_policy.h', 'scripts/patch-ios-tessellation.py', 'scripts/patch-ios-observers.py', 'native/tess_inputs.h', 'scripts/patch-ios-formats-performance.py', 'scripts/backports/*.patch') }}
+          key: ios-gpu-xcode26.3-${{ steps.runtime_pin.outputs.sha }}-${{ hashFiles('output/runtime-sha.txt', 'upstream-runtime/deps/packages.cmake', 'scripts/patch-ios-touch-menu.py', 'scripts/patch-ios-lifecycle.py', 'scripts/patch-ios-streaming.py', 'scripts/patch-ios-pso-cache.py', 'native/pso_shards.h', 'native/pso_cache_policy.h', 'scripts/patch-ios-tessellation.py', 'scripts/patch-ios-observers.py', 'native/tess_inputs.h', 'scripts/patch-ios-formats-performance.py', 'native/dynres.h', 'scripts/backports/*.patch') }}
           restore-keys: |
             ios-gpu-xcode26.3-${{ steps.runtime_pin.outputs.sha }}-
             ${{ steps.runtime_pin.outputs.sha == '14dbd84263b3a08d001eb7fb1128e98f4c5f2be9' && 'ios-gpu-xcode26.3-add0b2e81d964111cccd227c63e2d2161aa4afb4aa2d4421229a1168302a9e0f' || '' }}
