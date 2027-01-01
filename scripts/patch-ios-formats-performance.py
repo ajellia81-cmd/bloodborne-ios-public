@@ -190,3 +190,57 @@ void HitPushBackGpr(std::uint64_t* r) {
     source = source.replace(old, new)
 hooks.write_text(source)
 print("iOS: the hit collector hook runs without the full register snapshot")
+
+# Build 62: the overflow drops some 400 thousand hits a second, far too few for the hook to be the
+# cost. Split the time of an overflowing collection: first hit to the cap, cap to the last dropped
+# hit (both the query), and last dropped hit to the next collection (what the game does with them).
+source = hooks.read_text()
+for old, new in (
+    ("    if (size < cap && (data || size == 0)) {\n        return;\n    }\n",
+     """    using Clock = std::chrono::steady_clock;
+    static thread_local Clock::time_point begin{}, capped{}, dropped_at{};
+    static thread_local u64 collections = 0, overflowed = 0;
+    static thread_local double fill_ms = 0, over_ms = 0, after_ms = 0;
+    static thread_local bool over = false;
+    if (size == 0) {
+        const auto now = Clock::now();
+        if (over) { // the collection that overflowed is done
+            over = false;
+            ++overflowed;
+            fill_ms += std::chrono::duration<double, std::milli>(capped - begin).count();
+            over_ms += std::chrono::duration<double, std::milli>(dropped_at - capped).count();
+            after_ms += std::chrono::duration<double, std::milli>(now - dropped_at).count();
+        }
+        begin = now;
+        ++collections;
+    }
+    if (size < cap && (data || size == 0)) {
+        return;
+    }
+    dropped_at = Clock::now();
+    if (!over) {
+        over = true;
+        capped = dropped_at;
+    }
+"""),
+    ("    static thread_local std::chrono::steady_clock::time_point last{};\n",
+     """    static thread_local std::chrono::steady_clock::time_point last{};
+    static thread_local u64 reported_collections = 0;
+"""),
+    ("                        f[3], f[4], f[5], f[6], f[7], callers);\n",
+     """                        f[3], f[4], f[5], f[6], f[7], callers);
+            std::printf("Hit collector timing: %llu collections since the last report, %llu of them "
+                        "overflowed: %.0f ms to the cap, %.0f ms past it, %.0f ms after; current one "
+                        "%.0f ms old\\n",
+                        static_cast<unsigned long long>(collections - reported_collections),
+                        static_cast<unsigned long long>(overflowed), fill_ms, over_ms, after_ms,
+                        std::chrono::duration<double, std::milli>(now - begin).count());
+            reported_collections = collections;
+            overflowed = 0;
+            fill_ms = over_ms = after_ms = 0;
+"""),
+):
+    assert source.count(old) == 1, "hit collector timing"
+    source = source.replace(old, new)
+hooks.write_text(source)
+print("iOS: the hit collector reports where an overflowing collection's time goes")
