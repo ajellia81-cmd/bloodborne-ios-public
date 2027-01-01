@@ -50,6 +50,10 @@ jobs:
             python3 "scripts/patch-ios-$patch.py"
           done
           bash scripts/test-hook-fast-path.sh upstream-runtime
+      - name: Test the dynamic resolution controller
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror tests/dynres.cpp -o "$RUNNER_TEMP/dynres"
+          "$RUNNER_TEMP/dynres"
   build:
     runs-on: macos-15-intel
     # Intel runners build the Homebrew tools from source (about 60 min); 90 was not enough

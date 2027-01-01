@@ -35,7 +35,7 @@ int main(int argc,char **argv) {
         setvbuf(stdout,NULL,_IOLBF,BUFSIZ);
         dup2(fileno(stdout),STDERR_FILENO);
     }
-    puts("Bloodborne iOS build 63; core use telemetry, hit collector timing.");
+    puts("Bloodborne iOS build 64; dynamic scene resolution, loader thread priority.");
     printf("iOS session: pid=%ld epoch=%lld\n",(long)getpid(),(long long)time(NULL));
     setenv("BB_CONFIG",config,1);
     setenv("BB_GPU_USER_DIR",user,1);
@@ -76,6 +76,7 @@ int main(int argc,char **argv) {
     setenv("BB_FPS_LIMIT","30",1);
     setenv("BB_UPSCALER","metalfx",1);
     setenv("BB_UPSCALE_PRESET","3",1);
+    setenv("BB_IOS_DYNRES","1",1);
     SDL_SetHint(SDL_HINT_ORIENTATIONS,"LandscapeLeft LandscapeRight");
     bb_diagnostic_mark("entering SDL_Init");
     puts("startup: entering SDL_Init");

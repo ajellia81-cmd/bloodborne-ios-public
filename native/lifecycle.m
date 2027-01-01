@@ -47,12 +47,19 @@ static _Atomic(uint64_t) completed_gpu_us;
 /* Build 53 telemetry: GPU busy time without counting overlapping command buffers twice.
  * Completion callbacks can arrive slightly out of order, so this is a close lower bound. */
 static pthread_mutex_t gpu_busy_lock=PTHREAD_MUTEX_INITIALIZER;
-static double gpu_busy_end,gpu_busy_seconds;
+static double gpu_busy_end,gpu_busy_seconds,gpu_busy_total;
 static void note_gpu_interval(double start,double end){
     pthread_mutex_lock(&gpu_busy_lock);
     const double from=start>gpu_busy_end?start:gpu_busy_end;
-    if(end>from){gpu_busy_seconds+=end-from;gpu_busy_end=end;}
+    if(end>from){gpu_busy_seconds+=end-from;gpu_busy_total+=end-from;gpu_busy_end=end;}
     pthread_mutex_unlock(&gpu_busy_lock);
+}
+/* For the renderer's dynamic resolution (never reset). */
+double bb_ios_gpu_busy_total(void){
+    pthread_mutex_lock(&gpu_busy_lock);
+    const double value=gpu_busy_total;
+    pthread_mutex_unlock(&gpu_busy_lock);
+    return value;
 }
 static double take_gpu_busy_seconds(void){
     pthread_mutex_lock(&gpu_busy_lock);

@@ -244,3 +244,134 @@ for old, new in (
     source = source.replace(old, new)
 hooks.write_text(source)
 print("iOS: the hit collector reports where an overflowing collection's time goes")
+
+# Build 64: dynamic scene resolution and loader thread priority.
+def swap(path, old, new, label):
+    source = path.read_text()
+    assert source.count(old) == 1, label
+    path.write_text(source.replace(old, new))
+
+vulkan = runtime / "gpu/shadps4/video_core/renderer_vulkan"
+(vulkan / "bb_dynres.h").write_text((root / "native/dynres.h").read_text())
+
+# The proxies stand in for targets of the patched scene size (1436x660 here), not only 1920x1080.
+scene_h = vulkan / "vk_scene_resolution.h"
+swap(scene_h, "    bool Reduced() const { return size != SceneResolution::Size{}; }\n",
+     """    bool Reduced() const { return size != base; }
+    /// The size of the game's scene targets; set once, before any proxy exists.
+    void SetBase(SceneResolution::Size next) { base = size = next; }
+    SceneResolution::Size Base() const { return base; }
+""", "dynres: Reduced")
+swap(scene_h, "    SceneResolution::Size size;\n",
+     "    SceneResolution::Size size;\n    SceneResolution::Size base;\n", "dynres: base member")
+scene_cpp = vulkan / "vk_scene_resolution.cpp"
+swap(scene_cpp, """static u32 SizeDivisor(const VideoCore::ImageInfo& i, SceneResolution::Size scene) {
+    if (i.size.width == 1920 && i.size.height == 1080) return 1;
+    if (i.size.width == 960 && i.size.height == 540 && scene.width % 2 == 0 &&
+""", """static u32 SizeDivisor(const VideoCore::ImageInfo& i, SceneResolution::Size scene,
+                       SceneResolution::Size base) {
+    if (i.size.width == base.width && i.size.height == base.height) return 1;
+    if (i.size.width == base.width / 2 && i.size.height == base.height / 2 && scene.width % 2 == 0 &&
+""", "dynres: SizeDivisor")
+swap(scene_cpp, "    const u32 div = SizeDivisor(i, size);\n",
+     "    const u32 div = SizeDivisor(i, size, base);\n", "dynres: Eligible")
+swap(scene_cpp, "return image.info.size.width == 1920 && image.info.size.height == 1080 && Eligible(image);",
+     "return image.info.size.width == base.width && image.info.size.height == base.height &&\n"
+     "           Eligible(image);", "dynres: EligibleScene")
+swap(scene_cpp, "std::max(1u, SizeDivisor(image.info, size));",
+     "std::max(1u, SizeDivisor(image.info, size, base));", "dynres: ProxySize")
+
+rasterizer = vulkan / "vk_rasterizer.cpp"
+swap(rasterizer, "    push_data.scene_size = reduced ? SceneResolution::Pack(scene_targets->Size()) : 0;\n",
+     """    // Shaders turn FragCoord back into the game's pixels as value * (1920x1080 / scene_size).
+    push_data.scene_size = 0;
+    if (reduced) {
+        const auto raster = scene_targets->Size(), base = scene_targets->Base();
+        push_data.scene_size = SceneResolution::Pack(
+            {(1920u * raster.width + base.width / 2) / base.width,
+             (1080u * raster.height + base.height / 2) / base.height});
+    }
+""", "dynres: scene_size")
+swap(rasterizer, "        target_scale = {float(size.width) / 1920.0f, float(size.height) / 1080.0f};\n",
+     """        const auto base = scene_targets->Base();
+        target_scale = {float(size.width) / float(base.width),
+                        float(size.height) / float(base.height)};
+""", "dynres: target_scale")
+
+upscaler_h = vulkan / "vk_temporal_upscaler.h"
+swap(upscaler_h, "class TemporalUpscaler {\n", "class TemporalUpscaler {\n    bool dynres = false;\n"
+     "    BbDynRes dynres_state;\n", "dynres: members")
+source = upscaler_h.read_text()
+assert source.count("#pragma once\n") == 1
+upscaler_h.write_text(source.replace(
+    "#pragma once\n", '#pragma once\n#include "video_core/renderer_vulkan/bb_dynres.h"\n'))
+upscaler = vulkan / "vk_temporal_upscaler.cpp"
+swap(upscaler, "    const bool changed = output_changed ||", "    bool changed = output_changed ||",
+     "dynres: changed")
+swap(upscaler, "    // Scene depth copied into the output-size UI depth by a blit (depth aspect).\n",
+     """    if (const char* env = std::getenv("BB_IOS_DYNRES");
+        scaled_session && env && *env == '1') {
+        dynres = true;
+        // The game allocates its scene targets with the width and height rounded up to 4.
+        scene_targets.SetBase({(render_width + 3) & ~3u, (render_height + 3) & ~3u});
+        std::printf("Dynamic resolution: on, up to %ux%u\\n", render_width, render_height);
+    }
+    // Scene depth copied into the output-size UI depth by a blit (depth aspect).
+""", "dynres: constructor")
+swap(upscaler, "    return !scaled_session && scene_targets.Reduced() && !done_this_frame;\n",
+     "    return (!scaled_session || dynres) && scene_targets.Reduced() && !done_this_frame;\n",
+     "dynres: RasterScaling")
+swap(upscaler, """        render_height = scene_targets.Size().height;
+    }
+    BbSettings::Get().active_render_width""", """        render_height = scene_targets.Size().height;
+    } else if (dynres) {
+        const auto base = scene_targets.Base();
+        int percent = 100;
+        if (active && bb_ios_gpu_busy_total) percent = dynres_state.Tick(bb_ios_gpu_busy_total());
+        SceneResolution::Size next = base;
+        if (percent != 100) next = {(base.width * percent / 100) & ~1u,
+                                    (base.height * percent / 100) & ~1u};
+        if (scene_targets.SetSize(next)) changed = true; // restart motion history
+        if (++dynres_frames % 300 == 0) {
+            std::printf("Dynamic resolution: raster %ux%u (%d%%), GPU %.1f ms a frame\\n",
+                        scene_targets.Size().width, scene_targets.Size().height, percent,
+                        dynres_state.window_ms);
+        }
+    }
+    BbSettings::Get().active_render_width""", "dynres: frame start")
+swap(upscaler, "    const auto [w, h] = SceneSize(iw, ih);\n    const u32 ow = target_width, oh = target_height;\n",
+     """    auto scene_size = SceneSize(iw, ih);
+    const bool proxies = !scaled_session ||
+        (dynres && scene_targets.Reduced() && scene_targets.EligibleScene(color) &&
+         scene_targets.Eligible(depth));
+    if (scaled_session && proxies) {
+        const auto raster = scene_targets.Size(), base = scene_targets.Base();
+        scene_size = {scene_size[0] * raster.width / base.width,
+                      scene_size[1] * raster.height / base.height};
+    }
+    const auto [w, h] = scene_size;
+    const u32 ow = target_width, oh = target_height;
+""", "dynres: RunScaled size")
+swap(upscaler, "    u32 source_width = iw, source_height = ih;\n    if (!scaled_session) {\n",
+     "    u32 source_width = iw, source_height = ih;\n    if (proxies) {\n", "dynres: RunScaled proxies")
+swap(upscaler, "        source_width = w;\n        source_height = h;\n",
+     "        source_width = scene_targets.Size().width;\n"
+     "        source_height = scene_targets.Size().height;\n", "dynres: source size")
+swap(upscaler_h, "    bool dynres = false;\n",
+     "    bool dynres = false;\n    unsigned dynres_frames = 0;\n", "dynres: frames")
+source = upscaler.read_text()
+anchor = '#include "bbport_settings.h"\n'
+assert source.count(anchor) == 1
+upscaler.write_text(source.replace(anchor, anchor +
+    '// native/lifecycle.m: total GPU busy time in seconds; absent outside the iOS app.\n'
+    'extern "C" double bb_ios_gpu_busy_total(void) __attribute__((weak));\n'))
+
+# Guest threads all start as user-interactive. Resource loaders can wait behind the frame's threads.
+swap(runtime / "src/runtime_thread.c", "    bb_game_thread_priority();\n    attach(t);\n",
+     """    bb_game_thread_priority();
+#ifdef __APPLE__
+    if (!strncmp(t->name,"Core.Res",8)) pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0);
+#endif
+    attach(t);
+""", "loader thread priority")
+print("iOS: dynamic scene resolution; resource loader threads at user-initiated priority")
