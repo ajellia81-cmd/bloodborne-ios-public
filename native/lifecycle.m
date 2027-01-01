@@ -9,6 +9,11 @@
 #include <pthread.h>
 #import <os/proc.h>
 #import <mach/mach.h>
+#include <mach/mach_time.h>
+#include <sys/resource.h>
+#include <unistd.h>
+/* In libproc; iOS ships the symbol but not the header. */
+extern int proc_pid_rusage(int pid, int flavor, rusage_info_t *buffer);
 
 extern void runtime_audio_set_paused(int paused);
 static NSMutableSet<id<MTLCommandQueue>> *queues;
@@ -105,6 +110,32 @@ static void thread_report(uint64_t elapsed_ns){
     }
     printf("iOS CPU: total %.0f%% of one core, %u threads; top%s\n",sum,count,line);
     pthread_mutex_unlock(&thread_report_lock);
+}
+
+/* Where this process's CPU time ran since the previous report: how much of it on performance
+ * cores, at what clock, and how long runnable threads waited for a core. It tells a thermal
+ * slowdown from too many busy threads. One system call per report. */
+static void core_report(uint64_t elapsed_ns){
+    static struct rusage_info_v6 previous;static int have;
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    struct rusage_info_v6 now;
+    if(proc_pid_rusage(getpid(),RUSAGE_INFO_V6,(rusage_info_t*)&now)!=0)return;
+    mach_timebase_info_data_t base;mach_timebase_info(&base);
+    pthread_mutex_lock(&lock);
+    if(have){
+        const double ns=(double)base.numer/base.denom;
+        const double cpu=ns*((now.ri_user_time+now.ri_system_time)-(previous.ri_user_time+previous.ri_system_time));
+        const double pcpu=ns*((now.ri_user_ptime+now.ri_system_ptime)-(previous.ri_user_ptime+previous.ri_system_ptime));
+        const double cycles=(double)(now.ri_cycles-previous.ri_cycles);
+        const double pcycles=(double)(now.ri_pcycles-previous.ri_pcycles);
+        const double runnable=ns*(now.ri_runnable_time-previous.ri_runnable_time);
+        printf("iOS cores (frame interval): cpu %.0f%% of one core, %.0f%% of it on P cores; P %.2f GHz, "
+               "E %.2f GHz; runnable %.0f%% of one core\n",
+               100.0*cpu/elapsed_ns,cpu>0?100.0*pcpu/cpu:0,pcpu>0?pcycles/pcpu:0,
+               cpu>pcpu?(cycles-pcycles)/(cpu-pcpu):0,100.0*runnable/elapsed_ns);
+    }
+    previous=now;have=1;
+    pthread_mutex_unlock(&lock);
 }
 
 #define BB_FRAMES 1024
@@ -228,6 +259,7 @@ void bb_ios_note_frame(void){
     printf("iOS GPU busy per presented frame: %.2f ms (overlaps counted once)\n",
            take_gpu_busy_seconds() * 1000.0 / frames);
     thread_report(elapsed);
+    core_report(elapsed);
 
     static const char* names[] = {"nominal", "fair", "serious", "critical"};
     NSProcessInfo* info = NSProcessInfo.processInfo;
