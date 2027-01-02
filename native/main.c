@@ -8,6 +8,7 @@
 #include "lifecycle.h"
 #include "locale.h"
 #include "haptics.h"
+#include "profiler.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,7 @@ int main(int argc,char **argv) {
         setvbuf(stdout,NULL,_IOLBF,BUFSIZ);
         dup2(fileno(stdout),STDERR_FILENO);
     }
-    puts("Bloodborne iOS build 65; dynamic scene resolution, overflowing query inputs.");
+    puts("Bloodborne iOS build 66; CPU sampling profiler, overflowing query inputs.");
     printf("iOS session: pid=%ld epoch=%lld\n",(long)getpid(),(long long)time(NULL));
     setenv("BB_CONFIG",config,1);
     setenv("BB_GPU_USER_DIR",user,1);
@@ -86,6 +87,7 @@ int main(int argc,char **argv) {
     bb_diagnostic_mark("SDL_Init succeeded");
     puts("startup: SDL initialized");
     bb_ios_lifecycle_install();
+    bb_ios_profiler_start();
     bool launcher_pad_ready=false;
     int gamepad_count=0;
     SDL_JoystickID *gamepad_ids=SDL_GetGamepads(&gamepad_count);

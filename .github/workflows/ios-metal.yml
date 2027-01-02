@@ -104,6 +104,7 @@ jobs:
           output/lifecycle-parallel-test
           clang -std=c11 -Wall -Wextra -Werror -pthread -Inative native/locale.c tests/locale_selection.c -o output/locale-test
           output/locale-test
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.0 -O2 -Wall -Wextra -Werror -c native/profiler.c -o output/profiler-check.o
       - name: Install host shader tools
         run: |
           brew install glslang spirv-tools pkgconf nasm bash

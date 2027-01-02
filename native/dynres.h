@@ -13,7 +13,6 @@ struct BbDynRes {
     static constexpr int Percent[Levels] = {100, 90, 80, 70};
     static constexpr int Window = 10;           // frames
     static constexpr double DownMs = 31.0;      // two windows above: one level
-    static constexpr double NowMs = 34.5;       // one window above: at once
     static constexpr double LateMs = 39.0;      // two windows above: two levels
     static constexpr double UpMs = 28.5;        // predicted time the higher level must fit in
     static constexpr double LoadMs = 60.0;      // loading and stalls: ignored
@@ -63,10 +62,11 @@ struct BbDynRes {
         }
         high = ms > DownMs ? high + 1 : 0;
         late = ms > LateMs ? late + 1 : 0;
-        if (level + 1 < Levels && locked == 0 && (ms > NowMs || high >= 2)) {
+        // Never on one window: a single hitch inside it reads as GPU load.
+        if (level + 1 < Levels && locked == 0 && high >= 2) {
             from = level;
             level += late >= 2 && level + 2 < Levels ? 2 : 1;
-            before = high >= 2 ? (ms + previous) / 2 : ms;
+            before = (ms + previous) / 2;
             probing = ProbeWindows;
             probe_sum = 0;
             quiet = 2;
