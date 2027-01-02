@@ -375,3 +375,30 @@ swap(runtime / "src/runtime_thread.c", "    bb_game_thread_priority();\n    atta
     attach(t);
 """, "loader thread priority")
 print("iOS: dynamic scene resolution; resource loader threads at user-initiated priority")
+
+# Build 65: the overflowing query's hits lie all over the map, which points at a bad query input.
+# The game's query wrappers build it on their stacks, so print those locals (12 times at most).
+swap(hooks, "            reported_collections = collections;\n",
+     """            static std::atomic<int> dumps{0};
+            if (dumps.fetch_add(1, std::memory_order_relaxed) < 12) {
+                u64 fp = rbp, pc = *reinterpret_cast<const u64*>(rsp);
+                for (int depth = 0; depth < 10; ++depth) {
+                    if ((fp & 7) || fp < rsp || fp - rsp > 0x100000) break;
+                    const u64 at = pc - ImageBase;
+                    if ((at == 0xb5c66a || at == 0xb213c0 || at == 0x11c69b7) && fp - rsp >= 0x200) {
+                        const auto* locals = reinterpret_cast<const std::uint32_t*>(fp - 0x200);
+                        for (int row = 0; row < 16; ++row) {
+                            const auto* w = locals + row * 8;
+                            std::printf("Hit query %llx -%x: %08x %08x %08x %08x %08x %08x %08x %08x\\n",
+                                        static_cast<unsigned long long>(at), 0x200 - row * 32, w[0], w[1],
+                                        w[2], w[3], w[4], w[5], w[6], w[7]);
+                        }
+                    }
+                    const auto* words = reinterpret_cast<const u64*>(fp);
+                    pc = words[1];
+                    fp = words[0];
+                }
+            }
+            reported_collections = collections;
+""", "hit query locals")
+print("iOS: an overflowing query's inputs are printed")
