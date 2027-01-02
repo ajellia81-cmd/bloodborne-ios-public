@@ -402,3 +402,17 @@ swap(hooks, "            reported_collections = collections;\n",
             reported_collections = collections;
 """, "hit query locals")
 print("iOS: an overflowing query's inputs are printed")
+
+# Build 67: cheaper bookkeeping per dropped hit, and a read-only NaN probe of the query's call
+# chain. The guest-visible behavior of the hook is the upstream fix unchanged
+# (scripts/test-hook-fast-path.sh compares the two).
+(runtime / "gpu/shim/bb_nan_probe.h").write_text((root / "native/nan_probe.h").read_text())
+source = hooks.read_text()
+first = source.index("struct alignas(16) ScratchArray {")
+last = source.index("void __attribute__((sysv_abi)) HitPushBackHook(")
+assert source.count("struct alignas(16) ScratchArray {") == 1 and first < last, "hit collector body"
+source = source[:first] + (root / "native/hit_collector.h").read_text() + source[last:]
+anchor = '#include "cpu/bbcpu.h"\n'
+assert source.count(anchor) == 1, "probe include"
+hooks.write_text(source.replace(anchor, anchor + '#include "bb_nan_probe.h"\n'))
+print("iOS: cheaper dropped hits; NaN probe of overflowing and ordinary hit queries")

@@ -23,13 +23,20 @@ void* bb_low_map(size_t size, int prot) { return runtime_low_map(size, prot); }
 #endif
 void bbcpu_recomp_load(std::uint64_t image_base);
 std::uint64_t bbcpu_recomp_hash(std::uint64_t start, std::uint64_t size);
+#ifndef FIXTURE_UPSTREAM
 void bbcpu_set_gpr_hook(std::uint64_t entry, void (*fn)(std::uint64_t*));
+#endif
 }
+#include <dlfcn.h>
 
 using u8 = std::uint8_t;
 using u64 = std::uint64_t;
 #define ImageBase bb_image_base
 std::atomic<u64> hits_dropped{0};
+// The patched runtime's hook, or (FIXTURE_UPSTREAM) the upstream one it must behave like.
+#ifndef FIXTURE_UPSTREAM
+#include "bb_nan_probe.h"
+#endif
 #include "hit_hook.inc"
 
 int main(int argc, char** argv) {
@@ -56,7 +63,11 @@ int main(int argc, char** argv) {
     if (!Core::InstallGuestCodeHook(image + 0x100, std::span<const u8>(push.data(), 6), 0, HitPushBackHook)) {
         return 2;
     }
+#ifdef FIXTURE_UPSTREAM
+    if (fast) return 2;
+#else
     if (fast) bbcpu_set_gpr_hook(bb_image_base + 0x100, HitPushBackGpr);
+#endif
     bbcpu_recomp_load(bb_image_base);
 
     alignas(16) static u8 array[0x30];
@@ -76,6 +87,12 @@ int main(int argc, char** argv) {
             const u64 some[3] = {args[0], args[1], 1000};
             bbcpu_call(bb_image_base + 0x200, 3, some);
         }
+    } else if (mode && mode[0] == 'r') { // collections around the cap, one after another
+        for (const u64 n : {65535u, 65536u, 65537u, 70000u, 10u, 140000u, 1u, 66000u}) {
+            std::memset(array + 0x28, 0, 4);
+            const u64 some[3] = {args[0], args[1], n};
+            bbcpu_call(bb_image_base + 0x200, 3, some);
+        }
     } else {
         bbcpu_call(bb_image_base + 0x200, 3, args);
     }
@@ -84,7 +101,11 @@ int main(int argc, char** argv) {
     std::memcpy(&size, array + 0x28, 4);
     u64 sum = 0xcbf29ce484222325ull;
     for (u8 b : data) sum = (sum ^ b) * 0x100000001b3ull;
-    std::printf("result size=%d dropped=%llu data=%llx last=%g\n", size, (unsigned long long)hits_dropped.load(),
-                (unsigned long long)sum, hit[0]);
+    const auto* seen = static_cast<const std::uint64_t*>(
+        dlsym(dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD), "fixture_seen"));
+    std::printf("result size=%d data=%llx last=%g seen=%llx\n", size, (unsigned long long)sum, hit[0],
+                (unsigned long long)*seen);
+    // Bookkeeping only: the patched hook counts drops in batches.
+    std::printf("dropped=%llu\n", (unsigned long long)hits_dropped.load());
     std::printf("time %s %.1f ns/call\n", fast ? "fast" : "full", ns / double(calls));
 }
